@@ -1,0 +1,6 @@
+{
+  "name": "FreshBasket — Local Grocery Store & Express Order Tracker",
+  "description": "Order fresh groceries online for shop pickup or local delivery with live inventory, instant order approval updates, and one-click Google Sheets stock sync.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,371 @@
+{
+  "entities": {
+    "Product": {
+      "title": "Product",
+      "description": "A grocery item sold in the shop with real-time stock count.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "Fruits & Vegetables",
+            "Dairy, Bread & Eggs",
+            "Staples & Grains",
+            "Snacks & Drinks",
+            "Household & Care"
+          ]
+        },
+        "unit": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "price": {
+          "type": "number"
+        },
+        "mrp": {
+          "type": "number"
+        },
+        "stock": {
+          "type": "integer"
+        },
+        "imageKey": {
+          "type": "string",
+          "enum": [
+            "fruits_veg",
+            "dairy_bakery",
+            "staples_grains",
+            "snacks_beverages",
+            "household_care"
+          ]
+        },
+        "imageUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "isActive": {
+          "type": "boolean"
+        },
+        "lastOrderId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "name",
+        "category",
+        "unit",
+        "price",
+        "stock",
+        "imageKey",
+        "isActive",
+        "updatedAt"
+      ]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "A customer grocery order with real-time shopkeeper approval and pickup/delivery status.",
+      "type": "object",
+      "properties": {
+        "orderNumber": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 24
+        },
+        "customerUid": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "customerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "customerPhone": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 24
+        },
+        "customerEmail": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "fulfillmentType": {
+          "type": "string",
+          "enum": ["pickup", "delivery"]
+        },
+        "deliveryAddress": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "itemsSummary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "itemCount": {
+          "type": "integer"
+        },
+        "totalAmount": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "pending_approval",
+            "approved",
+            "ready_pickup",
+            "out_for_delivery",
+            "completed",
+            "cancelled"
+          ]
+        },
+        "shopMessage": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "sheetsSynced": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "orderNumber",
+        "customerUid",
+        "customerName",
+        "customerPhone",
+        "fulfillmentType",
+        "itemsSummary",
+        "itemCount",
+        "totalAmount",
+        "status",
+        "sheetsSynced",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "OrderItem": {
+      "title": "OrderItem",
+      "description": "An individual line item inside a customer order.",
+      "type": "object",
+      "properties": {
+        "orderId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "productId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "productName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "unit": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "quantity": {
+          "type": "integer"
+        },
+        "unitPrice": {
+          "type": "number"
+        },
+        "lineTotal": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "orderId",
+        "productId",
+        "productName",
+        "unit",
+        "quantity",
+        "unitPrice",
+        "lineTotal"
+      ]
+    },
+    "StorePublicConfig": {
+      "title": "StorePublicConfig",
+      "description": "Public storefront info (store name, hours, pickup address, open/closed status).",
+      "type": "object",
+      "properties": {
+        "storeName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "tagline": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "pickupAddress": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "storeHours": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "deliveryNote": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "isShopOpen": {
+          "type": "boolean"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["storeName", "isShopOpen", "updatedAt"]
+    },
+    "StoreSheetsConfig": {
+      "title": "StoreSheetsConfig",
+      "description": "Private owner-only Google Sheets integration configuration.",
+      "type": "object",
+      "properties": {
+        "spreadsheetId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "spreadsheetTitle": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "sheetName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "lastSyncedAt": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["spreadsheetId", "sheetName", "updatedAt"]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Shopkeeper admin access document.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "enum": ["owner", "staff"]
+        },
+        "addedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["email", "role", "addedAt"]
+    },
+    "CustomerProfile": {
+      "title": "CustomerProfile",
+      "description": "Verified customer profile storing name, phone, and shop/delivery address.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "phone": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 24
+        },
+        "address": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 300
+        },
+        "shopOrLandmark": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "name", "phone", "address", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Grocery inventory items visible to customers and managed by the shop owner."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Customer orders containing PII (name, phone, address) isolated to the ordering customer and shop owner."
+    },
+    "/orders/{orderId}/items/{itemId}": {
+      "schema": { "$ref": "#/entities/OrderItem" },
+      "description": "Line items belonging to a customer order."
+    },
+    "/customers/{customerUid}": {
+      "schema": { "$ref": "#/entities/CustomerProfile" },
+      "description": "Customer profile PII isolated to the customer and shop owner."
+    },
+    "/storeConfig/public": {
+      "schema": { "$ref": "#/entities/StorePublicConfig" },
+      "description": "Publicly readable shop hours, name, and pickup location."
+    },
+    "/storeConfig/sheets": {
+      "schema": { "$ref": "#/entities/StoreSheetsConfig" },
+      "description": "Owner-only Google Sheets connection metadata."
+    },
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Shopkeeper admin accounts."
+    }
+  }
+}
