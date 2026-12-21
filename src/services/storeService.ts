@@ -1,6 +1,7 @@
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -28,11 +29,14 @@ import {
   type Order,
   type OrderItem,
   type OrderStatus,
+  type OrderStatusPublic,
   type Product,
   type ProductCategory,
+  type ProductImage,
   type StorePublicConfig,
   type StoreSheetsConfig,
 } from '../types';
+import { generateOrderId, isMobileCustomerUid } from './mobileSessionService';
 
 export function sanitizeId(raw: string): string {
   const cleaned = raw
@@ -102,6 +106,54 @@ export function subscribeCustomerOrders(
     },
     (err) => handleFirestoreError(err, OperationType.LIST, path)
   );
+}
+
+export function subscribeOrderStatusesByIds(
+  orderIds: string[],
+  onUpdate: (statuses: OrderStatusPublic[]) => void
+): Unsubscribe {
+  const validIds = Array.from(
+    new Set(orderIds.filter((id) => typeof id === 'string' && ID_REGEX.test(id)))
+  ).slice(0, 30);
+
+  if (validIds.length === 0) {
+    onUpdate([]);
+    return () => {};
+  }
+
+  const stateMap = new Map<string, OrderStatusPublic>();
+  const emit = () => {
+    const list = Array.from(stateMap.values());
+    list.sort((a, b) => {
+      const ta = (a.createdAt as { toMillis?: () => number } | undefined)?.toMillis?.() ?? 0;
+      const tb = (b.createdAt as { toMillis?: () => number } | undefined)?.toMillis?.() ?? 0;
+      return tb - ta;
+    });
+    onUpdate(list);
+  };
+
+  const unsubs = validIds.map((orderId) =>
+    onSnapshot(
+      doc(db, 'orderStatus', orderId),
+      (snap) => {
+        if (snap.exists()) {
+          stateMap.set(orderId, snap.data() as OrderStatusPublic);
+        } else {
+          stateMap.delete(orderId);
+        }
+        emit();
+      },
+      () => {
+        // Ignore individual missing/denied orderStatus doc so other orders still render
+      }
+    )
+  );
+
+  return () => {
+    for (const unsub of unsubs) {
+      unsub();
+    }
+  };
 }
 
 export function subscribeAllOrdersForOwner(
@@ -222,7 +274,8 @@ export async function saveCustomerProfile(profile: {
 // --- Customer Order Actions ---
 
 export interface PlaceOrderInput {
-  user: User;
+  user: User | null;
+  mobileCustomerUid?: string;
   cart: CartItem[];
   customerName: string;
   customerPhone: string;
@@ -232,9 +285,15 @@ export interface PlaceOrderInput {
 }
 
 export async function placeCustomerOrder(input: PlaceOrderInput): Promise<{ orderId: string; orderNumber: string }> {
-  const { user, cart, customerName, customerPhone, fulfillmentType, deliveryAddress, notes } = input;
+  const { user, mobileCustomerUid, cart, customerName, customerPhone, fulfillmentType, deliveryAddress, notes } = input;
   if (cart.length === 0) {
     throw new Error('Your cart is empty.');
+  }
+
+  const isVerifiedAuth = Boolean(user);
+  const customerUid = user ? user.uid : mobileCustomerUid ?? '';
+  if (!isVerifiedAuth && !isMobileCustomerUid(customerUid)) {
+    throw new Error('Please login with your mobile number or Google account first.');
   }
 
   const cleanName = clampStr(customerName, BLUEPRINT_LIMITS.NAME_MAX);
@@ -250,17 +309,25 @@ export async function placeCustomerOrder(input: PlaceOrderInput): Promise<{ orde
     throw new Error('Please enter a complete delivery address.');
   }
 
-  const orderId = `ord_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+  const orderId = generateOrderId();
   const orderNumber = `FB-${String(Math.floor(1000 + (Date.now() % 9000)))}`;
 
   try {
     await runTransaction(db, async (tx) => {
-      // 1. Read all product docs first inside the transaction
-      const productSnaps = await Promise.all(
-        cart.map((c) => tx.get(doc(db, 'products', c.product.id)))
-      );
+      // 1. Read all product docs + public store config inside the transaction
+      const [productSnaps, storeConfigSnap] = await Promise.all([
+        Promise.all(cart.map((c) => tx.get(doc(db, 'products', c.product.id)))),
+        tx.get(doc(db, 'storeConfig', 'public')),
+      ]);
 
-      let totalAmount = 0;
+      const rawStoreTax = storeConfigSnap.exists()
+        ? Number((storeConfigSnap.data() as Partial<StorePublicConfig>).deliveryTaxPercent ?? 0)
+        : 0;
+      const configuredDeliveryTaxPercent = Number.isFinite(rawStoreTax)
+        ? Math.max(0, Math.min(50, Math.round(rawStoreTax * 100) / 100))
+        : 0;
+
+      let subtotalAmount = 0;
       let itemCount = 0;
       const summaryParts: string[] = [];
 
@@ -295,7 +362,7 @@ export async function placeCustomerOrder(input: PlaceOrderInput): Promise<{ orde
         }
 
         const lineTotal = Math.round(liveData.price * qty * 100) / 100;
-        totalAmount += lineTotal;
+        subtotalAmount += lineTotal;
         itemCount += qty;
         summaryParts.push(`${qty}x ${liveData.name}`);
 
@@ -312,24 +379,34 @@ export async function placeCustomerOrder(input: PlaceOrderInput): Promise<{ orde
       }
 
       const itemsSummary = clampStr(summaryParts.join(', '), BLUEPRINT_LIMITS.ITEMS_SUMMARY_MAX);
-      totalAmount = Math.round(totalAmount * 100) / 100;
+      subtotalAmount = Math.round(subtotalAmount * 100) / 100;
+      const deliveryTaxPercent = fulfillmentType === 'delivery' ? configuredDeliveryTaxPercent : 0;
+      const deliveryTaxAmount =
+        fulfillmentType === 'delivery'
+          ? Math.round(subtotalAmount * (deliveryTaxPercent / 100) * 100) / 100
+          : 0;
+      const totalAmount = Math.round((subtotalAmount + deliveryTaxAmount) * 100) / 100;
 
       const orderPayload: Record<string, unknown> = {
         orderNumber,
-        customerUid: user.uid,
+        customerUid,
         customerName: cleanName,
         customerPhone: cleanPhone,
         fulfillmentType,
         itemsSummary,
         itemCount,
+        subtotalAmount,
+        deliveryTaxPercent,
+        deliveryTaxAmount,
         totalAmount,
         status: 'pending_approval' as OrderStatus,
         sheetsSynced: false,
+        stockReserved: isVerifiedAuth,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
 
-      if (user.email) {
+      if (user?.email) {
         orderPayload.customerEmail = clampStr(user.email, BLUEPRINT_LIMITS.EMAIL_MAX);
       }
       if (fulfillmentType === 'delivery' || cleanAddress.length > 0) {
@@ -339,10 +416,27 @@ export async function placeCustomerOrder(input: PlaceOrderInput): Promise<{ orde
         orderPayload.notes = cleanNotes;
       }
 
-      // 2. Write parent order
-      tx.set(doc(db, 'orders', orderId), orderPayload);
+      const statusPayload: Record<string, unknown> = {
+        orderId,
+        orderNumber,
+        status: 'pending_approval' as OrderStatus,
+        fulfillmentType,
+        itemsSummary,
+        itemCount,
+        subtotalAmount,
+        deliveryTaxPercent,
+        deliveryTaxAmount,
+        totalAmount,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
 
-      // 3. Write order line items & atomically decrement backend stock
+      // 2. Write parent order + non-PII status mirror
+      tx.set(doc(db, 'orders', orderId), orderPayload);
+      tx.set(doc(db, 'orderStatus', orderId), statusPayload);
+
+      // 3. Write order line items (& atomically decrement stock only for verified Google sessions;
+      // mobile-number orders reserve stock atomically when admin clicks Approve)
       for (const li of lineItemsToWrite) {
         tx.set(doc(db, 'orders', orderId, 'items', li.itemId), {
           orderId,
@@ -354,11 +448,13 @@ export async function placeCustomerOrder(input: PlaceOrderInput): Promise<{ orde
           lineTotal: li.lineTotal,
         });
 
-        tx.update(doc(db, 'products', li.productId), {
-          stock: li.newStock,
-          lastOrderId: orderId,
-          updatedAt: serverTimestamp(),
-        });
+        if (isVerifiedAuth) {
+          tx.update(doc(db, 'products', li.productId), {
+            stock: li.newStock,
+            lastOrderId: orderId,
+            updatedAt: serverTimestamp(),
+          });
+        }
       }
     });
 
@@ -374,9 +470,20 @@ export async function placeCustomerOrder(input: PlaceOrderInput): Promise<{ orde
 export async function cancelOrderByCustomer(orderId: string): Promise<void> {
   const path = `orders/${orderId}`;
   try {
-    await updateDoc(doc(db, 'orders', orderId), {
-      status: 'cancelled',
-      updatedAt: serverTimestamp(),
+    await runTransaction(db, async (tx) => {
+      const orderRef = doc(db, 'orders', orderId);
+      const statusRef = doc(db, 'orderStatus', orderId);
+      const statusSnap = await tx.get(statusRef);
+      tx.update(orderRef, {
+        status: 'cancelled',
+        updatedAt: serverTimestamp(),
+      });
+      if (statusSnap.exists()) {
+        tx.update(statusRef, {
+          status: 'cancelled',
+          updatedAt: serverTimestamp(),
+        });
+      }
     });
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
@@ -410,7 +517,8 @@ export async function seedStarterCatalog(): Promise<number> {
         tagline: 'Neighborhood grocery store · Fast pickup & doorstep delivery',
         pickupAddress: 'Shop 14, Main Market Lane, Ground Floor',
         storeHours: '7:00 AM – 10:30 PM Daily',
-        deliveryNote: 'Free local delivery on orders above ₹299',
+        deliveryNote: 'Door delivery includes a small percentage tax set by the shop',
+        deliveryTaxPercent: 5,
         isShopOpen: true,
         updatedAt: serverTimestamp(),
       },
@@ -449,6 +557,13 @@ export async function upsertProductByOwner(
   if (cleanUrl.length > 0) {
     payload.imageUrl = cleanUrl;
   }
+  const cleanPhotoVersion = clampStr(
+    product.customImageVersion,
+    BLUEPRINT_LIMITS.CUSTOM_IMAGE_VERSION_MAX
+  );
+  if (cleanPhotoVersion.length > 0 && ID_REGEX.test(cleanPhotoVersion)) {
+    payload.customImageVersion = cleanPhotoVersion;
+  }
   const cleanDesc = clampStr(product.description, BLUEPRINT_LIMITS.DESCRIPTION_MAX);
   if (cleanDesc.length > 0) {
     payload.description = cleanDesc;
@@ -458,6 +573,78 @@ export async function upsertProductByOwner(
     await setDoc(doc(db, 'products', id), payload);
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function getProductImageOnce(productId: string): Promise<string | null> {
+  const id = sanitizeId(productId);
+  const path = `productImages/${id}`;
+  try {
+    const snap = await getDoc(doc(db, 'productImages', id));
+    if (!snap.exists()) return null;
+    const data = snap.data() as Partial<ProductImage>;
+    return typeof data.dataUrl === 'string' ? data.dataUrl : null;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, path);
+  }
+}
+
+export async function saveProductPhotoByOwner(
+  productId: string,
+  photo: {
+    dataUrl: string;
+    mimeType: 'image/jpeg' | 'image/webp' | 'image/png';
+    sizeBytes: number;
+  }
+): Promise<string> {
+  const id = sanitizeId(productId);
+  const dataUrlRegex = /^data:image\/(jpeg|webp|png);base64,[A-Za-z0-9+/=]+$/;
+  if (
+    photo.dataUrl.length < 30 ||
+    photo.dataUrl.length > BLUEPRINT_LIMITS.IMAGE_DATA_URL_MAX ||
+    !dataUrlRegex.test(photo.dataUrl)
+  ) {
+    throw new Error('Captured photo is too large or in an unsupported format. Please retake.');
+  }
+
+  const version = `v${Date.now().toString(36)}`;
+  const sizeBytes = Math.min(
+    BLUEPRINT_LIMITS.IMAGE_DATA_URL_MAX,
+    Math.max(1, Math.floor(photo.sizeBytes))
+  );
+
+  try {
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'productImages', id), {
+      productId: id,
+      dataUrl: photo.dataUrl,
+      mimeType: photo.mimeType,
+      sizeBytes,
+      updatedAt: serverTimestamp(),
+    });
+    batch.update(doc(db, 'products', id), {
+      customImageVersion: version,
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+    return version;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `productImages/${id}`);
+  }
+}
+
+export async function deleteProductPhotoByOwner(productId: string): Promise<void> {
+  const id = sanitizeId(productId);
+  try {
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'productImages', id));
+    batch.update(doc(db, 'products', id), {
+      customImageVersion: deleteField(),
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `productImages/${id}`);
   }
 }
 
@@ -548,22 +735,77 @@ export async function updateOrderByOwner(
   }
 ): Promise<void> {
   const path = `orders/${orderId}`;
-  const payload: Record<string, unknown> = {
-    status: updates.status,
-    updatedAt: serverTimestamp(),
-  };
-  if (updates.shopMessage !== undefined) {
-    payload.shopMessage = clampStr(updates.shopMessage, BLUEPRINT_LIMITS.SHOP_MESSAGE_MAX);
-  }
-  if (updates.fulfillmentType !== undefined) {
-    payload.fulfillmentType = updates.fulfillmentType;
-  }
-  if (updates.sheetsSynced !== undefined) {
-    payload.sheetsSynced = updates.sheetsSynced;
-  }
+  const shouldReserveIfUnreserved =
+    updates.status === 'approved' ||
+    updates.status === 'ready_pickup' ||
+    updates.status === 'out_for_delivery' ||
+    updates.status === 'completed';
 
   try {
-    await updateDoc(doc(db, 'orders', orderId), payload);
+    const itemsSnap = shouldReserveIfUnreserved
+      ? await getDocs(collection(db, 'orders', orderId, 'items'))
+      : null;
+    const items = itemsSnap ? itemsSnap.docs.map((d) => d.data() as OrderItem) : [];
+
+    await runTransaction(db, async (tx) => {
+      const orderRef = doc(db, 'orders', orderId);
+      const statusRef = doc(db, 'orderStatus', orderId);
+      const [orderSnap, statusSnap] = await Promise.all([
+        tx.get(orderRef),
+        tx.get(statusRef),
+      ]);
+      if (!orderSnap.exists()) return;
+      const orderData = orderSnap.data() as Omit<Order, 'id'>;
+
+      const payload: Record<string, unknown> = {
+        status: updates.status,
+        updatedAt: serverTimestamp(),
+      };
+      if (updates.shopMessage !== undefined) {
+        payload.shopMessage = clampStr(updates.shopMessage, BLUEPRINT_LIMITS.SHOP_MESSAGE_MAX);
+      }
+      if (updates.fulfillmentType !== undefined) {
+        payload.fulfillmentType = updates.fulfillmentType;
+      }
+      if (updates.sheetsSynced !== undefined) {
+        payload.sheetsSynced = updates.sheetsSynced;
+      }
+
+      if (shouldReserveIfUnreserved && orderData.stockReserved === false && items.length > 0) {
+        const productSnaps = await Promise.all(
+          items.map((item) => tx.get(doc(db, 'products', item.productId)))
+        );
+        for (let i = 0; i < items.length; i++) {
+          const pSnap = productSnaps[i];
+          if (pSnap.exists()) {
+            const pData = pSnap.data() as Product;
+            const nextStock = Math.max(0, Math.floor(pData.stock - items[i].quantity));
+            tx.update(doc(db, 'products', items[i].productId), {
+              stock: nextStock,
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+        payload.stockReserved = true;
+      }
+
+      tx.update(orderRef, payload);
+
+      const statusUpdate: Record<string, unknown> = {
+        status: updates.status,
+        fulfillmentType: updates.fulfillmentType ?? orderData.fulfillmentType,
+        updatedAt: serverTimestamp(),
+      };
+      if (updates.shopMessage !== undefined) {
+        statusUpdate.shopMessage = clampStr(updates.shopMessage, BLUEPRINT_LIMITS.SHOP_MESSAGE_MAX);
+      } else if (orderData.shopMessage) {
+        statusUpdate.shopMessage = orderData.shopMessage;
+      }
+
+      if (statusSnap.exists()) {
+        tx.update(statusRef, statusUpdate);
+      }
+    });
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
   }
@@ -580,29 +822,46 @@ export async function cancelAndRestockOrderByOwner(
 
     await runTransaction(db, async (tx) => {
       const orderRef = doc(db, 'orders', orderId);
-      const orderSnap = await tx.get(orderRef);
+      const statusRef = doc(db, 'orderStatus', orderId);
+      const [orderSnap, statusSnap] = await Promise.all([
+        tx.get(orderRef),
+        tx.get(statusRef),
+      ]);
       if (!orderSnap.exists()) return;
+      const orderData = orderSnap.data() as Omit<Order, 'id'>;
+      const wasStockReserved = orderData.stockReserved !== false;
 
-      const productSnaps = await Promise.all(
-        items.map((item) => tx.get(doc(db, 'products', item.productId)))
-      );
+      if (wasStockReserved && items.length > 0) {
+        const productSnaps = await Promise.all(
+          items.map((item) => tx.get(doc(db, 'products', item.productId)))
+        );
 
-      for (let i = 0; i < items.length; i++) {
-        const pSnap = productSnaps[i];
-        if (pSnap.exists()) {
-          const currentStock = (pSnap.data() as Product).stock;
-          tx.update(doc(db, 'products', items[i].productId), {
-            stock: currentStock + items[i].quantity,
-            updatedAt: serverTimestamp(),
-          });
+        for (let i = 0; i < items.length; i++) {
+          const pSnap = productSnaps[i];
+          if (pSnap.exists()) {
+            const currentStock = (pSnap.data() as Product).stock;
+            tx.update(doc(db, 'products', items[i].productId), {
+              stock: currentStock + items[i].quantity,
+              updatedAt: serverTimestamp(),
+            });
+          }
         }
       }
 
+      const cleanMsg = clampStr(shopMessage, BLUEPRINT_LIMITS.SHOP_MESSAGE_MAX);
       tx.update(orderRef, {
         status: 'cancelled',
-        shopMessage: clampStr(shopMessage, BLUEPRINT_LIMITS.SHOP_MESSAGE_MAX),
+        shopMessage: cleanMsg,
+        stockReserved: false,
         updatedAt: serverTimestamp(),
       });
+      if (statusSnap.exists()) {
+        tx.update(statusRef, {
+          status: 'cancelled',
+          shopMessage: cleanMsg,
+          updatedAt: serverTimestamp(),
+        });
+      }
     });
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
@@ -653,7 +912,7 @@ export async function bulkImportProductsFromSheet(
         if (cleanDesc.length > 0) {
           payload.description = cleanDesc;
         }
-        batch.set(doc(db, 'products', id), payload);
+        batch.set(doc(db, 'products', id), payload, { merge: true });
       }
       await batch.commit();
     }
@@ -665,6 +924,10 @@ export async function bulkImportProductsFromSheet(
 
 export async function savePublicStoreConfig(config: Omit<StorePublicConfig, 'updatedAt'>): Promise<void> {
   const path = 'storeConfig/public';
+  const rawTax = Number(config.deliveryTaxPercent ?? 0);
+  const deliveryTaxPercent = Number.isFinite(rawTax)
+    ? Math.max(0, Math.min(50, Math.round(rawTax * 100) / 100))
+    : 0;
   try {
     await setDoc(doc(db, 'storeConfig', 'public'), {
       storeName: clampStr(config.storeName, 80) || 'FreshBasket',
@@ -672,6 +935,7 @@ export async function savePublicStoreConfig(config: Omit<StorePublicConfig, 'upd
       pickupAddress: clampStr(config.pickupAddress, 240),
       storeHours: clampStr(config.storeHours, 80),
       deliveryNote: clampStr(config.deliveryNote, 160),
+      deliveryTaxPercent,
       isShopOpen: Boolean(config.isShopOpen),
       updatedAt: serverTimestamp(),
     });

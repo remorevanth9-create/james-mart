@@ -1,4 +1,15 @@
-export const OWNER_EMAIL = 'remorevanth9@gmail.com';
+export const OWNER_EMAIL = 'pokkulanarender1965@gmail.com';
+
+export function isAdminAccount(
+  user: { email?: string | null; emailVerified?: boolean } | null | undefined
+): boolean {
+  return Boolean(
+    user &&
+      user.emailVerified === true &&
+      typeof user.email === 'string' &&
+      user.email.toLowerCase() === OWNER_EMAIL
+  );
+}
 
 export const PRODUCT_CATEGORIES = [
   'Fruits & Vegetables',
@@ -58,9 +69,18 @@ export interface Product {
   stock: number;
   imageKey: ImageKey;
   imageUrl?: string;
+  customImageVersion?: string;
   description?: string;
   isActive: boolean;
   lastOrderId?: string;
+  updatedAt?: unknown;
+}
+
+export interface ProductImage {
+  productId: string;
+  dataUrl: string;
+  mimeType: 'image/jpeg' | 'image/webp' | 'image/png';
+  sizeBytes: number;
   updatedAt?: unknown;
 }
 
@@ -76,10 +96,30 @@ export interface Order {
   notes?: string;
   itemsSummary: string;
   itemCount: number;
+  subtotalAmount?: number;
+  deliveryTaxPercent?: number;
+  deliveryTaxAmount?: number;
   totalAmount: number;
   status: OrderStatus;
   shopMessage?: string;
   sheetsSynced: boolean;
+  stockReserved?: boolean;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface OrderStatusPublic {
+  orderId: string;
+  orderNumber: string;
+  status: OrderStatus;
+  fulfillmentType: FulfillmentType;
+  itemsSummary: string;
+  itemCount: number;
+  subtotalAmount?: number;
+  deliveryTaxPercent?: number;
+  deliveryTaxAmount?: number;
+  totalAmount: number;
+  shopMessage?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -104,12 +144,22 @@ export interface CustomerProfile {
   updatedAt?: unknown;
 }
 
+export interface MobileCustomerSession {
+  uid: string;
+  name: string;
+  phone: string;
+  address: string;
+  shopOrLandmark?: string;
+  orderIds: string[];
+}
+
 export interface StorePublicConfig {
   storeName: string;
   tagline?: string;
   pickupAddress?: string;
   storeHours?: string;
   deliveryNote?: string;
+  deliveryTaxPercent?: number;
   isShopOpen: boolean;
   updatedAt?: unknown;
 }
@@ -134,6 +184,8 @@ export const BLUEPRINT_LIMITS = {
   UNIT_MAX: 40,
   DESCRIPTION_MAX: 300,
   IMAGE_URL_MAX: 500,
+  CUSTOM_IMAGE_VERSION_MAX: 40,
+  IMAGE_DATA_URL_MAX: 220000,
   PHONE_MIN: 6,
   PHONE_MAX: 24,
   ADDRESS_MIN: 3,

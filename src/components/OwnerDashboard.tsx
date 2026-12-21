@@ -19,11 +19,14 @@ import {
   Compass,
   Clock,
   ArrowRight,
+  Camera,
+  ShieldCheck,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import {
   CATEGORY_IMAGES,
   CATEGORY_TO_IMAGE_KEY,
+  isAdminAccount,
   OWNER_EMAIL,
   PRODUCT_CATEGORIES,
   type Order,
@@ -38,7 +41,10 @@ import {
   bulkImportProductsFromSheet,
   cancelAndRestockOrderByOwner,
   deleteProductByOwner,
+  deleteProductPhotoByOwner,
   markOrdersSheetsSynced,
+  sanitizeId,
+  saveProductPhotoByOwner,
   savePublicStoreConfig,
   saveSheetsStoreConfig,
   seedStarterCatalog,
@@ -67,6 +73,9 @@ import {
   initSheetsAuth,
 } from '../firebase';
 import { generateSampleKiranamCsv } from '../data/starterCatalog';
+import { useProductImages } from '../hooks/useProductImages';
+import { formatPhotoSizeKb, type CompressedPhoto } from '../utils/imageCapture';
+import { CameraPhotoModal } from './CameraPhotoModal';
 import { GoogleSignInButton } from './GoogleSignInButton';
 import { ConfirmDialog } from './ConfirmDialog';
 
@@ -74,6 +83,7 @@ interface OwnerDashboardProps {
   user: User | null;
   storeConfig: StorePublicConfig | null;
   onSignIn: () => Promise<void>;
+  authError?: string | null;
   onBackToStore: () => void;
 }
 
@@ -187,6 +197,7 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
   user,
   storeConfig,
   onSignIn,
+  authError,
   onBackToStore,
 }) => {
   const [activeTab, setActiveTab] = useState<OwnerTab>('orders');
@@ -211,8 +222,16 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
   const [formMrp, setFormMrp] = useState('');
   const [formStock, setFormStock] = useState('20');
   const [formImageUrl, setFormImageUrl] = useState('');
+  const [formPendingPhoto, setFormPendingPhoto] = useState<CompressedPhoto | null>(null);
   const [formDesc, setFormDesc] = useState('');
   const [isSavingProduct, setIsSavingProduct] = useState(false);
+
+  // Camera photo capture modal target (either existing product row or 'form')
+  const [photoTarget, setPhotoTarget] = useState<
+    | { mode: 'product'; product: Product }
+    | { mode: 'form' }
+    | null
+  >(null);
 
   // Store settings quick edit
   const [shopNameDraft, setShopNameDraft] = useState(storeConfig?.storeName || 'FreshBasket');
@@ -221,6 +240,9 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
   );
   const [storeHoursDraft, setStoreHoursDraft] = useState(
     storeConfig?.storeHours || '7:00 AM – 10:30 PM Daily'
+  );
+  const [deliveryTaxDraft, setDeliveryTaxDraft] = useState(
+    String(storeConfig?.deliveryTaxPercent ?? 0)
   );
   const [isShopOpenDraft, setIsShopOpenDraft] = useState(storeConfig?.isShopOpen ?? true);
   const [savingShopInfo, setSavingShopInfo] = useState(false);
@@ -249,7 +271,12 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
   } | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
 
-  const isOwner = Boolean(user && user.email === OWNER_EMAIL && user.emailVerified);
+  const isOwner = isAdminAccount(user);
+  const {
+    images: customProductImages,
+    setCachedImage,
+    clearCachedImage,
+  } = useProductImages(products);
 
   useEffect(() => {
     if (!isOwner) return;
@@ -275,6 +302,7 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
       setShopNameDraft(storeConfig.storeName);
       setPickupAddressDraft(storeConfig.pickupAddress || '');
       setStoreHoursDraft(storeConfig.storeHours || '');
+      setDeliveryTaxDraft(String(storeConfig.deliveryTaxPercent ?? 0));
       setIsShopOpenDraft(storeConfig.isShopOpen);
     }
   }, [storeConfig]);
@@ -343,14 +371,25 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
 
   if (!user) {
     return (
-      <section className="max-w-xl mx-auto py-14 px-4 text-center">
-        <div className="bg-white border border-[#E5E7E1] rounded-2xl p-8 space-y-4">
-          <h2 className="text-2xl font-bold text-[#11181C]">Shop Owner Portal</h2>
-          <p className="text-sm text-[#4B5563]">
-            Sign in with your shop owner Google account ({OWNER_EMAIL}) to approve customer orders, update inventory, and sync with Google Sheets.
-          </p>
-          <div className="pt-2 flex flex-col items-center gap-3">
-            <GoogleSignInButton onClick={() => void onSignIn()} label="Sign in as Shop Owner" />
+      <section className="max-w-md mx-auto py-16 px-4 text-center">
+        <div className="bg-white border border-[#E4E9DF] rounded-2xl p-8 space-y-5 shadow-sm">
+          <div className="w-12 h-12 rounded-2xl bg-[#EAF8EC] text-[#0C831F] flex items-center justify-center mx-auto">
+            <ShieldCheck className="w-6 h-6" />
+          </div>
+          <div className="space-y-1.5">
+            <h2 className="text-2xl font-extrabold text-[#11181C]">Admin Login</h2>
+            <p className="text-sm text-[#4B5563]">
+              Restricted area. Sign in with the authorized store administrator Google account to manage orders, stock, and product photos.
+            </p>
+          </div>
+          {authError ? (
+            <div className="p-3 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-xs font-semibold text-[#991B1B] flex items-start gap-2 text-left">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{authError}</span>
+            </div>
+          ) : null}
+          <div className="pt-1 flex flex-col items-center gap-3">
+            <GoogleSignInButton onClick={() => void onSignIn()} label="Sign in as Admin" />
             <button
               type="button"
               onClick={onBackToStore}
@@ -447,6 +486,7 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
     setFormMrp('');
     setFormStock('20');
     setFormImageUrl('');
+    setFormPendingPhoto(null);
     setFormDesc('');
     setShowProductForm(true);
   };
@@ -460,6 +500,7 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
     setFormMrp(p.mrp !== undefined ? String(p.mrp) : '');
     setFormStock(String(p.stock));
     setFormImageUrl(p.imageUrl || '');
+    setFormPendingPhoto(null);
     setFormDesc(p.description || '');
     setShowProductForm(true);
     setTimeout(() => {
@@ -472,8 +513,9 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
     setIsSavingProduct(true);
     setStatusNotice(null);
     try {
+      const targetId = sanitizeId(editingProduct?.id || formName);
       await upsertProductByOwner({
-        id: editingProduct?.id || '',
+        id: targetId,
         name: formName,
         category: formCat,
         unit: formUnit,
@@ -482,9 +524,15 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
         stock: parseInt(formStock, 10) || 0,
         imageKey: CATEGORY_TO_IMAGE_KEY[formCat],
         imageUrl: formImageUrl.trim() || undefined,
+        customImageVersion: editingProduct?.customImageVersion,
         description: formDesc.trim() || undefined,
         isActive: editingProduct ? editingProduct.isActive : true,
       });
+      if (formPendingPhoto) {
+        const version = await saveProductPhotoByOwner(targetId, formPendingPhoto);
+        setCachedImage(targetId, version, formPendingPhoto.dataUrl);
+      }
+      setFormPendingPhoto(null);
       setShowProductForm(false);
       setStatusNotice({ tone: 'ok', text: `Saved "${formName}" to live shop inventory.` });
     } catch (err) {
@@ -495,6 +543,61 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
     } finally {
       setIsSavingProduct(false);
     }
+  };
+
+  const handleSaveCapturedPhoto = async (photo: CompressedPhoto) => {
+    if (!photoTarget) return;
+    if (photoTarget.mode === 'form') {
+      if (editingProduct) {
+        const version = await saveProductPhotoByOwner(editingProduct.id, photo);
+        setCachedImage(editingProduct.id, version, photo.dataUrl);
+        setEditingProduct({ ...editingProduct, customImageVersion: version });
+        setFormPendingPhoto(null);
+        setStatusNotice({
+          tone: 'ok',
+          text: `Updated photo for "${editingProduct.name}" live on the storefront.`,
+        });
+      } else {
+        setFormPendingPhoto(photo);
+      }
+      return;
+    }
+
+    const prod = photoTarget.product;
+    const version = await saveProductPhotoByOwner(prod.id, photo);
+    setCachedImage(prod.id, version, photo.dataUrl);
+    setStatusNotice({
+      tone: 'ok',
+      text: `Updated photo for "${prod.name}" live on the storefront.`,
+    });
+  };
+
+  const handleResetCapturedPhoto = async () => {
+    if (!photoTarget) return;
+    if (photoTarget.mode === 'form') {
+      if (formPendingPhoto) {
+        setFormPendingPhoto(null);
+        return;
+      }
+      if (editingProduct) {
+        await deleteProductPhotoByOwner(editingProduct.id);
+        clearCachedImage(editingProduct.id);
+        setEditingProduct({ ...editingProduct, customImageVersion: undefined });
+        setStatusNotice({
+          tone: 'ok',
+          text: `Reset photo for "${editingProduct.name}" back to default studio image.`,
+        });
+      }
+      return;
+    }
+
+    const prod = photoTarget.product;
+    await deleteProductPhotoByOwner(prod.id);
+    clearCachedImage(prod.id);
+    setStatusNotice({
+      tone: 'ok',
+      text: `Reset photo for "${prod.name}" back to default studio image.`,
+    });
   };
 
   const handleSeedStarter = async () => {
@@ -513,19 +616,39 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
     }
   };
 
+  const parseTaxDraft = () => {
+    const parsed = parseFloat(deliveryTaxDraft);
+    if (!Number.isFinite(parsed) || parsed < 0) return 0;
+    return Math.min(50, Math.round(parsed * 100) / 100);
+  };
+
   const handleSaveShopInfo = async (e: React.FormEvent) => {
     e.preventDefault();
     setSavingShopInfo(true);
+    const nextTax = parseTaxDraft();
     try {
       await savePublicStoreConfig({
         storeName: shopNameDraft,
         tagline: storeConfig?.tagline || 'Neighborhood grocery store · Fast pickup & doorstep delivery',
         pickupAddress: pickupAddressDraft,
         storeHours: storeHoursDraft,
-        deliveryNote: storeConfig?.deliveryNote || 'Free local delivery on orders above ₹299',
+        deliveryNote:
+          nextTax > 0
+            ? `Door delivery includes a ${nextTax}% delivery tax`
+            : 'No extra delivery tax on orders',
+        deliveryTaxPercent: nextTax,
         isShopOpen: isShopOpenDraft,
       });
-      setStatusNotice({ tone: 'ok', text: 'Store status and pickup details updated.' });
+      setDeliveryTaxDraft(String(nextTax));
+      setStatusNotice({
+        tone: 'ok',
+        text: `Store settings updated. Door delivery tax is now ${nextTax}%.`,
+      });
+    } catch (err) {
+      setStatusNotice({
+        tone: 'err',
+        text: err instanceof Error ? err.message : 'Failed to save store settings.',
+      });
     } finally {
       setSavingShopInfo(false);
     }
@@ -932,6 +1055,48 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
         </button>
       </div>
 
+      {/* Quick Door Delivery Tax Control */}
+      <form
+        onSubmit={handleSaveShopInfo}
+        className="bg-white border border-[#E4E9DF] rounded-2xl px-5 py-3.5 flex flex-wrap items-center justify-between gap-4"
+      >
+        <div className="space-y-0.5 min-w-[220px]">
+          <p className="text-xs font-bold text-[#11181C] flex items-center gap-1.5">
+            <Truck className="w-4 h-4 text-[#0C831F]" />
+            <span>Door Delivery Tax Percentage</span>
+          </p>
+          <p className="text-[11px] text-[#64748B] tabular-nums">
+            Applied only when customers choose Door Delivery (Shop Pickup is always ₹0). Example: ₹500 order ={' '}
+            <span className="font-semibold text-[#11181C]">
+              ₹{(500 + 500 * (parseTaxDraft() / 100)).toFixed(2)}
+            </span>{' '}
+            (+₹{(500 * (parseTaxDraft() / 100)).toFixed(2)})
+          </p>
+        </div>
+        <div className="flex items-center gap-2 shrink-0">
+          <div className="inline-flex items-center border border-[#D1D5DB] rounded-xl bg-[#FAFAF8] px-3 py-1.5">
+            <input
+              type="number"
+              min={0}
+              max={50}
+              step="0.1"
+              aria-label="Door delivery tax percentage"
+              value={deliveryTaxDraft}
+              onChange={(e) => setDeliveryTaxDraft(e.target.value)}
+              className="w-16 text-sm font-mono font-bold text-[#11181C] bg-transparent focus:outline-none text-right"
+            />
+            <span className="ml-1 text-xs font-bold text-[#4B5563]">%</span>
+          </div>
+          <button
+            type="submit"
+            disabled={savingShopInfo}
+            className="px-4 py-2 text-xs font-bold text-white bg-[#0C831F] rounded-xl hover:bg-[#096B19] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+          >
+            {savingShopInfo ? 'Saving...' : 'Update Tax %'}
+          </button>
+        </div>
+      </form>
+
       {/* Unsynced Sheet Reminder */}
       {unsyncedOrders.length > 0 && sheetsConfig?.spreadsheetId ? (
         <div className="bg-[#FFFBEB] border border-[#FDE68A] rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
@@ -1129,8 +1294,15 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
 
                       <div className="text-right">
                         <p className="text-lg font-bold text-[#11181C] font-mono tabular-nums">
-                          ₹{order.totalAmount.toFixed(0)}
+                          ₹{Number.isInteger(order.totalAmount) ? order.totalAmount.toFixed(0) : order.totalAmount.toFixed(2)}
                         </p>
+                        {order.deliveryTaxAmount && order.deliveryTaxAmount > 0 ? (
+                          <p className="text-[11px] text-[#6B7280] tabular-nums">
+                            ₹{Number.isInteger(order.subtotalAmount ?? 0) ? (order.subtotalAmount ?? 0).toFixed(0) : (order.subtotalAmount ?? 0).toFixed(2)} +{' '}
+                            {order.deliveryTaxPercent ?? 0}% tax (₹
+                            {Number.isInteger(order.deliveryTaxAmount) ? order.deliveryTaxAmount.toFixed(0) : order.deliveryTaxAmount.toFixed(2)})
+                          </p>
+                        ) : null}
                         <p className="text-xs font-semibold text-[#0C831F]">
                           {ORDER_STATUS_LABELS[order.status]}
                         </p>
@@ -1217,7 +1389,7 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
         <div className="space-y-5">
           <div className="p-3.5 rounded-xl bg-[#EAF8EC] border border-[#BBF7D0] text-xs text-[#14532D] flex flex-wrap items-center justify-between gap-2">
             <span>
-              <strong>Live Price &amp; Stock Editor:</strong> Type a new Price (₹) or Stock count on any row below and press Enter or click Save — customers see changes live immediately.
+              <strong>Live Price, Stock &amp; Photo Editor:</strong> Tap the camera icon on any item to snap a new photo with your phone camera, or edit Price (₹) and Stock right in the table — customers see changes live immediately.
             </span>
           </div>
 
@@ -1383,10 +1555,45 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
                     maxLength={500}
                     value={formImageUrl}
                     onChange={(e) => setFormImageUrl(e.target.value)}
-                    placeholder="Leave blank to use studio category photography"
+                    placeholder="Leave blank to use camera photo or studio photography"
                     className="w-full px-3 py-2 text-sm border border-[#D1D5DB] rounded-lg"
                   />
                 </div>
+              </div>
+
+              {/* Phone Camera Capture Box */}
+              <div className="p-3.5 rounded-xl bg-[#FAFAF8] border border-[#E4E9DF] flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <img
+                    src={
+                      formPendingPhoto?.dataUrl ||
+                      (editingProduct ? customProductImages[editingProduct.id] : undefined) ||
+                      formImageUrl.trim() ||
+                      CATEGORY_IMAGES[CATEGORY_TO_IMAGE_KEY[formCat]]
+                    }
+                    alt={formName || 'Item photo preview'}
+                    referrerPolicy="no-referrer"
+                    className="w-16 h-12 rounded-lg object-cover bg-[#F3F5F0] border border-[#E4E9DF] shrink-0"
+                  />
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-[#11181C]">Item Photo</p>
+                    <p className="text-[11px] text-[#64748B]">
+                      {formPendingPhoto
+                        ? `Captured photo ready (${formatPhotoSizeKb(formPendingPhoto.sizeBytes)})`
+                        : editingProduct?.customImageVersion
+                          ? 'Using custom captured photo'
+                          : 'Capture directly with your phone camera'}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPhotoTarget({ mode: 'form' })}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-[#0C831F] rounded-xl hover:bg-[#096B19] cursor-pointer whitespace-nowrap"
+                >
+                  <Camera className="w-3.5 h-3.5" />
+                  <span>{editingProduct?.customImageVersion || formPendingPhoto ? 'Change Photo' : 'Capture Photo'}</span>
+                </button>
               </div>
 
               <div>
@@ -1447,12 +1654,23 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
                     <tr key={p.id} className="hover:bg-[#FAFBF7]">
                       <td className="py-3 px-4">
                         <div className="flex items-center gap-3">
-                          <img
-                            src={p.imageUrl || CATEGORY_IMAGES[p.imageKey]}
-                            alt={p.name}
-                            referrerPolicy="no-referrer"
-                            className="w-10 h-10 rounded-lg object-cover bg-[#F3F5F0] shrink-0"
-                          />
+                          <button
+                            type="button"
+                            onClick={() => setPhotoTarget({ mode: 'product', product: p })}
+                            title={`Capture or change photo for ${p.name}`}
+                            aria-label={`Change photo for ${p.name}`}
+                            className="relative group w-12 h-10 rounded-lg overflow-hidden bg-[#F3F5F0] border border-[#E4E9DF] shrink-0 cursor-pointer"
+                          >
+                            <img
+                              src={customProductImages[p.id] || p.imageUrl || CATEGORY_IMAGES[p.imageKey]}
+                              alt={p.name}
+                              referrerPolicy="no-referrer"
+                              className="w-full h-full object-cover"
+                            />
+                            <span className="absolute inset-0 bg-black/45 text-white flex items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity">
+                              <Camera className="w-3.5 h-3.5" />
+                            </span>
+                          </button>
                           <div>
                             <p className="font-semibold text-[#11181C]">{p.name}</p>
                             <p className="text-xs text-[#6B7280]">{p.category}</p>
@@ -1531,6 +1749,16 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
                       <td className="py-3 px-4 text-right whitespace-nowrap">
                         <button
                           type="button"
+                          onClick={() => setPhotoTarget({ mode: 'product', product: p })}
+                          aria-label={`Capture photo for ${p.name}`}
+                          title="Take photo with phone camera"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 mr-1 text-xs font-semibold text-[#0C831F] bg-[#EAF8EC] border border-[#BBF7D0] rounded-lg hover:bg-[#0C831F] hover:text-white transition-colors cursor-pointer"
+                        >
+                          <Camera className="w-3.5 h-3.5" />
+                          <span className="hidden sm:inline">Photo</span>
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => openEditProductForm(p)}
                           aria-label={`Edit ${p.name}`}
                           className="p-1.5 text-[#4B5563] hover:text-[#11181C] cursor-pointer"
@@ -1587,7 +1815,7 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
                 <span>{isShopOpenDraft ? 'Shop is Open for Orders' : 'Shop Temporarily Closed'}</span>
               </label>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
               <div>
                 <label className="block text-xs font-semibold text-[#374151] mb-1">Shop Name</label>
                 <input
@@ -1617,7 +1845,33 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
                   className="w-full px-3 py-2 text-sm border border-[#D1D5DB] rounded-lg"
                 />
               </div>
+              <div>
+                <label
+                  htmlFor="delivery-tax-percent"
+                  className="block text-xs font-semibold text-[#374151] mb-1"
+                >
+                  Door Delivery Tax (%)
+                </label>
+                <input
+                  id="delivery-tax-percent"
+                  type="number"
+                  min={0}
+                  max={50}
+                  step="0.1"
+                  value={deliveryTaxDraft}
+                  onChange={(e) => setDeliveryTaxDraft(e.target.value)}
+                  className="w-full px-3 py-2 text-sm font-mono font-bold border border-[#D1D5DB] rounded-lg focus:outline-none focus:border-[#0C831F]"
+                />
+              </div>
             </div>
+            <p className="text-xs text-[#6B7280] tabular-nums">
+              Example: On a ₹500 door delivery order,{' '}
+              <span className="font-semibold text-[#11181C]">{parseTaxDraft()}%</span> tax adds{' '}
+              <span className="font-semibold text-[#0C831F]">
+                ₹{(500 * (parseTaxDraft() / 100)).toFixed(2)}
+              </span>{' '}
+              (total ₹{(500 + 500 * (parseTaxDraft() / 100)).toFixed(2)}). Shop pickup orders always have ₹0 tax.
+            </p>
             <div className="flex justify-end">
               <button
                 type="submit"
@@ -1919,6 +2173,33 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
           )}
         </div>
       ) : null}
+
+      <CameraPhotoModal
+        isOpen={Boolean(photoTarget)}
+        productName={
+          photoTarget?.mode === 'product'
+            ? photoTarget.product.name
+            : formName.trim() || editingProduct?.name || 'New Grocery Item'
+        }
+        currentSrc={
+          photoTarget?.mode === 'product'
+            ? customProductImages[photoTarget.product.id] ||
+              photoTarget.product.imageUrl ||
+              CATEGORY_IMAGES[photoTarget.product.imageKey]
+            : formPendingPhoto?.dataUrl ||
+              (editingProduct ? customProductImages[editingProduct.id] : undefined) ||
+              formImageUrl.trim() ||
+              CATEGORY_IMAGES[CATEGORY_TO_IMAGE_KEY[formCat]]
+        }
+        hasCustomPhoto={
+          photoTarget?.mode === 'product'
+            ? Boolean(photoTarget.product.customImageVersion)
+            : Boolean(formPendingPhoto || editingProduct?.customImageVersion)
+        }
+        onClose={() => setPhotoTarget(null)}
+        onSave={handleSaveCapturedPhoto}
+        onReset={handleResetCapturedPhoto}
+      />
 
       <ConfirmDialog
         isOpen={Boolean(confirmState?.isOpen)}

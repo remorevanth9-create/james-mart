@@ -11,12 +11,21 @@ import {
   MessageSquare,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
-import type { Order, OrderItem, OrderStatus, StorePublicConfig } from '../types';
+import type {
+  MobileCustomerSession,
+  Order,
+  OrderItem,
+  OrderStatus,
+  OrderStatusPublic,
+  StorePublicConfig,
+} from '../types';
 import { cancelOrderByCustomer, subscribeOrderItems } from '../services/storeService';
 
 interface CustomerOrdersViewProps {
   user: User | null;
+  mobileSession?: MobileCustomerSession | null;
   orders: Order[];
+  mobileOrderStatuses?: OrderStatusPublic[];
   storeConfig: StorePublicConfig | null;
   onOpenAuth: () => void;
   onBrowseShop: () => void;
@@ -64,19 +73,21 @@ const STATUS_DETAILS: Record<
   },
 };
 
-const OrderCard: React.FC<{ order: Order; storeConfig: StorePublicConfig | null }> = ({
-  order,
-  storeConfig,
-}) => {
+const OrderCard: React.FC<{
+  order: Order | OrderStatusPublic;
+  storeConfig: StorePublicConfig | null;
+  canLoadLineItems: boolean;
+}> = ({ order, storeConfig, canLoadLineItems }) => {
   const [expanded, setExpanded] = useState(false);
   const [lineItems, setLineItems] = useState<OrderItem[]>([]);
   const [cancelling, setCancelling] = useState(false);
+  const orderId = 'id' in order ? order.id : order.orderId;
 
   useEffect(() => {
-    if (!expanded) return;
-    const unsub = subscribeOrderItems(order.id, setLineItems);
+    if (!expanded || !canLoadLineItems) return;
+    const unsub = subscribeOrderItems(orderId, setLineItems);
     return () => unsub();
-  }, [expanded, order.id]);
+  }, [expanded, canLoadLineItems, orderId]);
 
   const info = STATUS_DETAILS[order.status];
   const isCancelled = order.status === 'cancelled';
@@ -87,9 +98,10 @@ const OrderCard: React.FC<{ order: Order; storeConfig: StorePublicConfig | null 
       : 'Ready to Collect';
 
   const handleCancel = async () => {
+    if (!canLoadLineItems) return;
     setCancelling(true);
     try {
-      await cancelOrderByCustomer(order.id);
+      await cancelOrderByCustomer(orderId);
     } finally {
       setCancelling(false);
     }
@@ -117,8 +129,17 @@ const OrderCard: React.FC<{ order: Order; storeConfig: StorePublicConfig | null 
 
         <div className="text-right">
           <div className="text-lg font-bold text-[#11181C] font-mono tabular-nums">
-            ₹{order.totalAmount.toFixed(0)}
+            ₹{Number.isInteger(order.totalAmount) ? order.totalAmount.toFixed(0) : order.totalAmount.toFixed(2)}
           </div>
+          {order.deliveryTaxAmount && order.deliveryTaxAmount > 0 ? (
+            <p className="text-[11px] text-[#6B7280] tabular-nums">
+              Incl. {order.deliveryTaxPercent ?? 0}% delivery tax (₹
+              {Number.isInteger(order.deliveryTaxAmount)
+                ? order.deliveryTaxAmount.toFixed(0)
+                : order.deliveryTaxAmount.toFixed(2)}
+              )
+            </p>
+          ) : null}
           <div
             className={`mt-1 inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-md border ${info.toneClass}`}
           >
@@ -186,7 +207,7 @@ const OrderCard: React.FC<{ order: Order; storeConfig: StorePublicConfig | null 
           {order.itemsSummary}
         </p>
         <div className="flex items-center gap-3 shrink-0">
-          {order.status === 'pending_approval' ? (
+          {canLoadLineItems && order.status === 'pending_approval' ? (
             <button
               type="button"
               disabled={cancelling}
@@ -196,14 +217,16 @@ const OrderCard: React.FC<{ order: Order; storeConfig: StorePublicConfig | null 
               {cancelling ? 'Cancelling...' : 'Cancel Request'}
             </button>
           ) : null}
-          <button
-            type="button"
-            onClick={() => setExpanded((v) => !v)}
-            className="inline-flex items-center gap-1 text-xs font-semibold text-[#0C831F] hover:underline cursor-pointer"
-          >
-            <span>{expanded ? 'Hide Items' : 'View Items'}</span>
-            {expanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-          </button>
+          {canLoadLineItems ? (
+            <button
+              type="button"
+              onClick={() => setExpanded((v) => !v)}
+              className="inline-flex items-center gap-1 text-xs font-semibold text-[#0C831F] hover:underline cursor-pointer"
+            >
+              <span>{expanded ? 'Hide Items' : 'View Items'}</span>
+              {expanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+            </button>
+          ) : null}
         </div>
       </div>
 
@@ -220,10 +243,34 @@ const OrderCard: React.FC<{ order: Order; storeConfig: StorePublicConfig | null 
                     <span className="text-[#6B7280]">({item.unit})</span>
                   </span>
                   <span className="font-mono tabular-nums font-semibold text-[#11181C]">
-                    ₹{item.lineTotal.toFixed(0)}
+                    ₹{Number.isInteger(item.lineTotal) ? item.lineTotal.toFixed(0) : item.lineTotal.toFixed(2)}
                   </span>
                 </div>
               ))}
+              {order.subtotalAmount !== undefined ? (
+                <div className="pt-2 space-y-1 text-[#4B5563]">
+                  <div className="flex items-center justify-between">
+                    <span>Items Subtotal</span>
+                    <span className="font-mono tabular-nums">
+                      ₹{Number.isInteger(order.subtotalAmount) ? order.subtotalAmount.toFixed(0) : order.subtotalAmount.toFixed(2)}
+                    </span>
+                  </div>
+                  {order.deliveryTaxAmount && order.deliveryTaxAmount > 0 ? (
+                    <div className="flex items-center justify-between">
+                      <span>Door Delivery Tax ({order.deliveryTaxPercent ?? 0}%)</span>
+                      <span className="font-mono tabular-nums">
+                        +₹{Number.isInteger(order.deliveryTaxAmount) ? order.deliveryTaxAmount.toFixed(0) : order.deliveryTaxAmount.toFixed(2)}
+                      </span>
+                    </div>
+                  ) : null}
+                  <div className="flex items-center justify-between font-bold text-[#11181C] pt-1">
+                    <span>Total Amount</span>
+                    <span className="font-mono tabular-nums">
+                      ₹{Number.isInteger(order.totalAmount) ? order.totalAmount.toFixed(0) : order.totalAmount.toFixed(2)}
+                    </span>
+                  </div>
+                </div>
+              ) : null}
             </div>
           )}
         </div>
@@ -234,18 +281,23 @@ const OrderCard: React.FC<{ order: Order; storeConfig: StorePublicConfig | null 
 
 export const CustomerOrdersView: React.FC<CustomerOrdersViewProps> = ({
   user,
+  mobileSession,
   orders,
+  mobileOrderStatuses = [],
   storeConfig,
   onOpenAuth,
   onBrowseShop,
 }) => {
-  if (!user) {
+  const isLoggedIn = Boolean(user || mobileSession);
+  const displayedOrders: Array<Order | OrderStatusPublic> = user ? orders : mobileOrderStatuses;
+
+  if (!isLoggedIn) {
     return (
       <section className="max-w-2xl mx-auto py-12 px-4 text-center">
         <div className="bg-white border border-[#E5E7E1] rounded-2xl p-8 space-y-4">
           <h2 className="text-2xl font-bold text-[#11181C]">Track Your Grocery Orders</h2>
           <p className="text-sm text-[#4B5563] max-w-md mx-auto leading-relaxed">
-            Sign in with your Google account or verified mobile number to see live shop approval, collection readiness, and delivery updates.
+            Login with your mobile number (no OTP required) to see live shop approval, collection readiness, and door delivery updates.
           </p>
           <div className="pt-2">
             <button
@@ -268,7 +320,9 @@ export const CustomerOrdersView: React.FC<CustomerOrdersViewProps> = ({
           <h2 className="text-2xl font-bold text-[#11181C]">My Orders</h2>
           <p className="text-sm text-[#4B5563]">
             Live updates from the shopkeeper for{' '}
-            {user.displayName || user.phoneNumber || user.email}
+            {user
+              ? user.displayName || user.phoneNumber || user.email
+              : `${mobileSession?.name} (${mobileSession?.phone})`}
           </p>
         </div>
         <button
@@ -280,7 +334,7 @@ export const CustomerOrdersView: React.FC<CustomerOrdersViewProps> = ({
         </button>
       </div>
 
-      {orders.length === 0 ? (
+      {displayedOrders.length === 0 ? (
         <div className="bg-white border border-[#E5E7E1] rounded-2xl p-10 text-center space-y-3">
           <p className="text-base font-semibold text-[#11181C]">No orders placed yet</p>
           <p className="text-sm text-[#6B7280]">
@@ -296,8 +350,13 @@ export const CustomerOrdersView: React.FC<CustomerOrdersViewProps> = ({
         </div>
       ) : (
         <div className="space-y-4">
-          {orders.map((order) => (
-            <OrderCard key={order.id} order={order} storeConfig={storeConfig} />
+          {displayedOrders.map((order) => (
+            <OrderCard
+              key={'id' in order ? order.id : order.orderId}
+              order={order}
+              storeConfig={storeConfig}
+              canLoadLineItems={Boolean(user)}
+            />
           ))}
         </div>
       )}

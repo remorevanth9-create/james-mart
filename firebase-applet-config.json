@@ -1,12 +1,12 @@
 {
-  "projectId": "dependable-poet-smzf6",
-  "appId": "1:955975333779:web:924b88a5b60e63ebdd5a66",
-  "apiKey": "AIzaSyDQTZ-h6mWyDQvkGbW7cfew_hxz2qARf1Q",
-  "authDomain": "dependable-poet-smzf6.firebaseapp.com",
-  "firestoreDatabaseId": "ai-studio-2edbdfb7-bf0e-4e43-9f51-68c42706d406",
-  "storageBucket": "dependable-poet-smzf6.firebasestorage.app",
-  "messagingSenderId": "955975333779",
+  "projectId": "gen-lang-client-0852587623",
+  "appId": "1:120827723947:web:0007f99ffad85fa56737ee",
+  "apiKey": "AIzaSyBn8Lxksx-f61Nj_OIJO7whif92cQeKfTg",
+  "authDomain": "gen-lang-client-0852587623.firebaseapp.com",
+  "firestoreDatabaseId": "ai-studio-jamesmart-e04e839f-0830-4e7d-a464-de71f4973e00",
+  "storageBucket": "gen-lang-client-0852587623.firebasestorage.app",
+  "messagingSenderId": "120827723947",
   "measurementId": "",
-  "oAuthClientId": "955975333779-r8262iq4lb3ceba99eij4jctempiemsj.apps.googleusercontent.com",
+  "oAuthClientId": "120827723947-4ve1vnpm69fe11glivr7c7qftuihhaee.apps.googleusercontent.com",
   "recaptchaSiteKey": ""
 }

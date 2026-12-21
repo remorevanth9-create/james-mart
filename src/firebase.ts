@@ -3,11 +3,8 @@ import {
   getAuth,
   GoogleAuthProvider,
   onAuthStateChanged,
-  RecaptchaVerifier,
-  signInWithPhoneNumber,
   signInWithPopup,
   signOut,
-  type ConfirmationResult,
   type User,
 } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
@@ -18,8 +15,6 @@ import sheetsOAuthConfig from './sheets-oauth-config.json';
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
-
-export { RecaptchaVerifier, signInWithPhoneNumber, type ConfirmationResult };
 
 const primaryGoogleProvider = new GoogleAuthProvider();
 primaryGoogleProvider.setCustomParameters({ prompt: 'select_account' });

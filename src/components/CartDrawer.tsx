@@ -1,7 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { X, Minus, Plus, Store, Truck, ShoppingBag, AlertCircle, ShieldCheck } from 'lucide-react';
 import type { User } from 'firebase/auth';
-import type { CartItem, CustomerProfile, FulfillmentType, StorePublicConfig } from '../types';
+import type {
+  CartItem,
+  CustomerProfile,
+  FulfillmentType,
+  MobileCustomerSession,
+  StorePublicConfig,
+} from '../types';
 
 interface CartDrawerProps {
   isOpen: boolean;
@@ -11,6 +17,7 @@ interface CartDrawerProps {
   onDecrement: (productId: string) => void;
   onClearCart: () => void;
   user: User | null;
+  mobileSession?: MobileCustomerSession | null;
   customerProfile: CustomerProfile | null;
   onOpenAuth: () => void;
   storeConfig: StorePublicConfig | null;
@@ -31,6 +38,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
   onDecrement,
   onClearCart,
   user,
+  mobileSession,
   customerProfile,
   onOpenAuth,
   storeConfig,
@@ -45,8 +53,11 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const activeSessionUid = user?.uid ?? mobileSession?.uid ?? null;
+  const isLoggedIn = Boolean(activeSessionUid);
+
   useEffect(() => {
-    if (!user) {
+    if (!activeSessionUid) {
       if (syncedUid !== null) {
         setSyncedUid(null);
         setCustomerName('');
@@ -57,12 +68,12 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
       return;
     }
 
-    const isNewUser = syncedUid !== user.uid;
+    const isNewUser = syncedUid !== activeSessionUid;
     if (isNewUser) {
-      setSyncedUid(user.uid);
+      setSyncedUid(activeSessionUid);
     }
 
-    if (customerProfile) {
+    if (user && customerProfile) {
       if (isNewUser || !customerName) setCustomerName(customerProfile.name);
       if (isNewUser || !customerPhone) setCustomerPhone(customerProfile.phone);
       if (isNewUser || !deliveryAddress) {
@@ -71,23 +82,47 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
           : customerProfile.address;
         setDeliveryAddress(fullAddr);
       }
-    } else if (isNewUser) {
+    } else if (!user && mobileSession) {
+      if (isNewUser || !customerName) setCustomerName(mobileSession.name);
+      if (isNewUser || !customerPhone) setCustomerPhone(mobileSession.phone);
+      if (isNewUser || !deliveryAddress) {
+        const fullAddr = mobileSession.shopOrLandmark
+          ? `${mobileSession.shopOrLandmark}, ${mobileSession.address}`
+          : mobileSession.address;
+        setDeliveryAddress(fullAddr);
+      }
+    } else if (user && isNewUser) {
       setCustomerName(user.displayName || '');
       setCustomerPhone(user.phoneNumber || '');
       setDeliveryAddress('');
     }
-  }, [customerProfile, user, syncedUid, customerName, customerPhone, deliveryAddress]);
+  }, [activeSessionUid, user, mobileSession, customerProfile, syncedUid, customerName, customerPhone, deliveryAddress]);
 
   if (!isOpen) return null;
 
-  const subtotal = cart.reduce((sum, item) => sum + item.product.price * item.quantity, 0);
+  const formatMoney = (amount: number) =>
+    Number.isInteger(amount) ? amount.toFixed(0) : amount.toFixed(2);
+
+  const subtotal = Math.round(
+    cart.reduce((sum, item) => sum + item.product.price * item.quantity, 0) * 100
+  ) / 100;
   const totalItems = cart.reduce((sum, item) => sum + item.quantity, 0);
+  const rawTaxRate = Number(storeConfig?.deliveryTaxPercent ?? 0);
+  const configuredDeliveryTaxPercent = Number.isFinite(rawTaxRate)
+    ? Math.max(0, Math.min(50, Math.round(rawTaxRate * 100) / 100))
+    : 0;
+  const appliedTaxPercent = fulfillmentType === 'delivery' ? configuredDeliveryTaxPercent : 0;
+  const deliveryTaxAmount =
+    fulfillmentType === 'delivery'
+      ? Math.round(subtotal * (appliedTaxPercent / 100) * 100) / 100
+      : 0;
+  const grandTotal = Math.round((subtotal + deliveryTaxAmount) * 100) / 100;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
-    if (!user) {
-      setErrorMsg('Please verify your mobile number or sign in first to book your order.');
+    if (!isLoggedIn) {
+      setErrorMsg('Please login with your mobile number first to book your order.');
       return;
     }
     setIsSubmitting(true);
@@ -205,21 +240,21 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
               </div>
 
               {/* Auth Check */}
-              {!user ? (
+              {!isLoggedIn ? (
                 <div className="p-4 rounded-xl border border-[#E5E7E1] bg-[#F3F4F1] space-y-3">
                   <div className="flex items-center gap-2 text-sm font-semibold text-[#11181C]">
                     <ShieldCheck className="w-4 h-4 text-[#0C831F]" />
-                    <span>Sign in &amp; Confirm Your Details</span>
+                    <span>Login with Mobile Number</span>
                   </div>
                   <p className="text-xs text-[#4B5563] leading-relaxed">
-                    Verify with Google and save your mobile number and address so you can book orders and see live collection or delivery updates.
+                    Enter your mobile number and delivery details (no OTP required) to book orders and track live updates.
                   </p>
                   <button
                     type="button"
                     onClick={onOpenAuth}
                     className="w-full py-2.5 px-4 text-sm font-bold text-white bg-[#11181C] rounded-xl hover:bg-[#1F2937] transition-colors cursor-pointer"
                   >
-                    Login &amp; Confirm Mobile / Address
+                    Login with Mobile Number
                   </button>
                 </div>
               ) : null}
@@ -244,7 +279,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                         <Store className="w-4 h-4 text-[#0C831F]" />
                         <span>Shop Pickup</span>
                       </div>
-                      <p className="mt-1 text-[11px] text-[#6B7280]">Collect when ready</p>
+                      <p className="mt-1 text-[11px] text-[#6B7280]">Collect when ready · ₹0 tax</p>
                     </button>
 
                     <button
@@ -258,9 +293,13 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                     >
                       <div className="flex items-center gap-2 text-sm font-semibold">
                         <Truck className="w-4 h-4 text-[#0C831F]" />
-                        <span>Home Delivery</span>
+                        <span>Door Delivery</span>
                       </div>
-                      <p className="mt-1 text-[11px] text-[#6B7280]">Delivered to door</p>
+                      <p className="mt-1 text-[11px] text-[#6B7280]">
+                        {configuredDeliveryTaxPercent > 0
+                          ? `Delivered · +${configuredDeliveryTaxPercent}% tax`
+                          : 'Delivered to door'}
+                      </p>
                     </button>
                   </div>
                   {fulfillmentType === 'pickup' && storeConfig?.pickupAddress ? (
@@ -350,20 +389,45 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
 
         {/* Footer CTA */}
         {cart.length > 0 ? (
-          <div className="p-5 border-t border-[#E5E7E1] bg-white space-y-2">
-            <div className="flex items-center justify-between text-sm">
-              <span className="text-[#4B5563]">Pay at shop / on delivery</span>
+          <div className="p-5 border-t border-[#E5E7E1] bg-white space-y-2.5">
+            <div className="space-y-1 text-xs text-[#4B5563]">
+              <div className="flex items-center justify-between">
+                <span>Items Subtotal</span>
+                <span className="font-mono tabular-nums font-medium text-[#11181C]">
+                  ₹{formatMoney(subtotal)}
+                </span>
+              </div>
+              {fulfillmentType === 'delivery' ? (
+                <div className="flex items-center justify-between">
+                  <span>
+                    Door Delivery Tax ({appliedTaxPercent}%)
+                  </span>
+                  <span className="font-mono tabular-nums font-medium text-[#11181C]">
+                    {deliveryTaxAmount > 0 ? `+₹${formatMoney(deliveryTaxAmount)}` : '₹0'}
+                  </span>
+                </div>
+              ) : (
+                <div className="flex items-center justify-between">
+                  <span>Shop Pickup Tax</span>
+                  <span className="font-mono tabular-nums font-medium text-[#0C831F]">₹0</span>
+                </div>
+              )}
+            </div>
+            <div className="pt-2 border-t border-[#F0F1EC] flex items-center justify-between text-sm">
+              <span className="font-semibold text-[#11181C]">
+                Total ({fulfillmentType === 'delivery' ? 'Pay on delivery' : 'Pay at shop'})
+              </span>
               <span className="text-lg font-bold text-[#11181C] font-mono tabular-nums">
-                ₹{Number.isInteger(subtotal) ? subtotal.toFixed(0) : subtotal.toFixed(2)}
+                ₹{formatMoney(grandTotal)}
               </span>
             </div>
             <button
               type="submit"
               form="checkout-form"
-              disabled={isSubmitting || !user}
+              disabled={isSubmitting || !isLoggedIn}
               className="w-full py-3 px-4 text-sm font-bold text-white bg-[#0C831F] rounded-xl hover:bg-[#096B19] disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer"
             >
-              {isSubmitting ? 'Placing Order...' : 'Book Order Now'}
+              {isSubmitting ? 'Placing Order...' : `Book Order · ₹${formatMoney(grandTotal)}`}
             </button>
           </div>
         ) : null}

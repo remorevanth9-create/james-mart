@@ -23,6 +23,10 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function isMobileGuestId(id) {
+      return id is string && id.matches('^mob_[a-zA-Z0-9]{16,40}$');
+    }
+
     // Verified customers: either SMS OTP verified phone number OR verified email
     function isVerifiedUser() {
       return isSignedIn() && (
@@ -34,7 +38,7 @@ service cloud.firestore {
     // Strict Admin: strictly requires verified owner email (never phone-only)
     function isAdmin() {
       return isSignedIn() && request.auth.token.email_verified == true && (
-        request.auth.token.email == 'remorevanth9@gmail.com' ||
+        request.auth.token.email == 'pokkulanarender1965@gmail.com' ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
@@ -42,7 +46,7 @@ service cloud.firestore {
     // --- Validation Blueprints ---
     function isValidProduct(data) {
       return data.keys().hasAll(['name', 'category', 'unit', 'price', 'stock', 'imageKey', 'isActive', 'updatedAt'])
-        && data.keys().hasOnly(['name', 'category', 'unit', 'price', 'mrp', 'stock', 'imageKey', 'imageUrl', 'description', 'isActive', 'lastOrderId', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'category', 'unit', 'price', 'mrp', 'stock', 'imageKey', 'imageUrl', 'customImageVersion', 'description', 'isActive', 'lastOrderId', 'updatedAt'])
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
         && data.category in ['Fruits & Vegetables', 'Dairy, Bread & Eggs', 'Staples & Grains', 'Snacks & Drinks', 'Household & Care']
         && data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 40
@@ -51,15 +55,27 @@ service cloud.firestore {
         && data.stock is int && data.stock >= 0 && data.stock <= 1000000
         && data.imageKey in ['fruits_veg', 'dairy_bakery', 'staples_grains', 'snacks_beverages', 'household_care']
         && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 500))
+        && (!('customImageVersion' in data) || (data.customImageVersion is string && data.customImageVersion.size() >= 1 && data.customImageVersion.size() <= 40 && data.customImageVersion.matches('^[a-zA-Z0-9_\\-]+$')))
         && (!('description' in data) || (data.description is string && data.description.size() <= 300))
         && data.isActive is bool
         && (!('lastOrderId' in data) || isValidId(data.lastOrderId))
         && data.updatedAt is timestamp;
     }
 
+    function isValidProductImage(data) {
+      return data.keys().hasAll(['productId', 'dataUrl', 'mimeType', 'sizeBytes', 'updatedAt'])
+        && data.keys().hasOnly(['productId', 'dataUrl', 'mimeType', 'sizeBytes', 'updatedAt'])
+        && isValidId(data.productId)
+        && data.dataUrl is string && data.dataUrl.size() >= 30 && data.dataUrl.size() <= 220000
+        && data.dataUrl.matches('^data:image/(jpeg|webp|png);base64,[A-Za-z0-9+/=]+$')
+        && data.mimeType in ['image/jpeg', 'image/webp', 'image/png']
+        && data.sizeBytes is int && data.sizeBytes >= 1 && data.sizeBytes <= 220000
+        && data.updatedAt is timestamp;
+    }
+
     function isValidOrder(data) {
       return data.keys().hasAll(['orderNumber', 'customerUid', 'customerName', 'customerPhone', 'fulfillmentType', 'itemsSummary', 'itemCount', 'totalAmount', 'status', 'sheetsSynced', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['orderNumber', 'customerUid', 'customerName', 'customerPhone', 'customerEmail', 'fulfillmentType', 'deliveryAddress', 'notes', 'itemsSummary', 'itemCount', 'totalAmount', 'status', 'shopMessage', 'sheetsSynced', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['orderNumber', 'customerUid', 'customerName', 'customerPhone', 'customerEmail', 'fulfillmentType', 'deliveryAddress', 'notes', 'itemsSummary', 'itemCount', 'subtotalAmount', 'deliveryTaxPercent', 'deliveryTaxAmount', 'totalAmount', 'status', 'shopMessage', 'sheetsSynced', 'stockReserved', 'createdAt', 'updatedAt'])
         && data.orderNumber is string && data.orderNumber.size() >= 3 && data.orderNumber.size() <= 24
         && isValidId(data.customerUid)
         && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 100
@@ -71,10 +87,34 @@ service cloud.firestore {
         && (!('notes' in data) || (data.notes is string && data.notes.size() <= 300))
         && data.itemsSummary is string && data.itemsSummary.size() >= 1 && data.itemsSummary.size() <= 500
         && data.itemCount is int && data.itemCount >= 1 && data.itemCount <= 500
-        && data.totalAmount is number && data.totalAmount >= 0 && data.totalAmount <= 1000000
+        && (!('subtotalAmount' in data) || (data.subtotalAmount is number && data.subtotalAmount >= 0 && data.subtotalAmount <= 1000000))
+        && (!('deliveryTaxPercent' in data) || (data.deliveryTaxPercent is number && data.deliveryTaxPercent >= 0 && data.deliveryTaxPercent <= 50))
+        && (!('deliveryTaxAmount' in data) || (data.deliveryTaxAmount is number && data.deliveryTaxAmount >= 0 && data.deliveryTaxAmount <= 500000))
+        && (data.fulfillmentType != 'pickup' || !('deliveryTaxAmount' in data) || data.deliveryTaxAmount == 0)
+        && data.totalAmount is number && data.totalAmount >= 0 && data.totalAmount <= 1500000
         && data.status in ['pending_approval', 'approved', 'ready_pickup', 'out_for_delivery', 'completed', 'cancelled']
         && (!('shopMessage' in data) || (data.shopMessage is string && data.shopMessage.size() <= 300))
         && data.sheetsSynced is bool
+        && (!('stockReserved' in data) || data.stockReserved is bool)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOrderStatusPublic(data) {
+      return data.keys().hasAll(['orderId', 'orderNumber', 'status', 'fulfillmentType', 'itemsSummary', 'itemCount', 'totalAmount', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['orderId', 'orderNumber', 'status', 'fulfillmentType', 'itemsSummary', 'itemCount', 'subtotalAmount', 'deliveryTaxPercent', 'deliveryTaxAmount', 'totalAmount', 'shopMessage', 'createdAt', 'updatedAt'])
+        && isValidId(data.orderId)
+        && data.orderNumber is string && data.orderNumber.size() >= 3 && data.orderNumber.size() <= 24
+        && data.status in ['pending_approval', 'approved', 'ready_pickup', 'out_for_delivery', 'completed', 'cancelled']
+        && data.fulfillmentType in ['pickup', 'delivery']
+        && data.itemsSummary is string && data.itemsSummary.size() >= 1 && data.itemsSummary.size() <= 500
+        && data.itemCount is int && data.itemCount >= 1 && data.itemCount <= 500
+        && (!('subtotalAmount' in data) || (data.subtotalAmount is number && data.subtotalAmount >= 0 && data.subtotalAmount <= 1000000))
+        && (!('deliveryTaxPercent' in data) || (data.deliveryTaxPercent is number && data.deliveryTaxPercent >= 0 && data.deliveryTaxPercent <= 50))
+        && (!('deliveryTaxAmount' in data) || (data.deliveryTaxAmount is number && data.deliveryTaxAmount >= 0 && data.deliveryTaxAmount <= 500000))
+        && (data.fulfillmentType != 'pickup' || !('deliveryTaxAmount' in data) || data.deliveryTaxAmount == 0)
+        && data.totalAmount is number && data.totalAmount >= 0 && data.totalAmount <= 1500000
+        && (!('shopMessage' in data) || (data.shopMessage is string && data.shopMessage.size() <= 300))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -104,12 +144,13 @@ service cloud.firestore {
 
     function isValidStorePublicConfig(data) {
       return data.keys().hasAll(['storeName', 'isShopOpen', 'updatedAt'])
-        && data.keys().hasOnly(['storeName', 'tagline', 'pickupAddress', 'storeHours', 'deliveryNote', 'isShopOpen', 'updatedAt'])
+        && data.keys().hasOnly(['storeName', 'tagline', 'pickupAddress', 'storeHours', 'deliveryNote', 'deliveryTaxPercent', 'isShopOpen', 'updatedAt'])
         && data.storeName is string && data.storeName.size() >= 1 && data.storeName.size() <= 80
         && (!('tagline' in data) || (data.tagline is string && data.tagline.size() <= 160))
         && (!('pickupAddress' in data) || (data.pickupAddress is string && data.pickupAddress.size() <= 240))
         && (!('storeHours' in data) || (data.storeHours is string && data.storeHours.size() <= 80))
         && (!('deliveryNote' in data) || (data.deliveryNote is string && data.deliveryNote.size() <= 160))
+        && (!('deliveryTaxPercent' in data) || (data.deliveryTaxPercent is number && data.deliveryTaxPercent >= 0 && data.deliveryTaxPercent <= 50))
         && data.isShopOpen is bool
         && data.updatedAt is timestamp;
     }
@@ -167,6 +208,17 @@ service cloud.firestore {
       allow delete: if isValidId(productId) && isAdmin();
     }
 
+    // Compressed custom product photos (public get by ID, admin-only write/delete; no bulk list)
+    match /productImages/{productId} {
+      allow get: if isValidId(productId);
+      allow create, update: if isValidId(productId)
+        && isValidProductImage(incoming())
+        && incoming().productId == productId
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow delete: if isValidId(productId) && isAdmin();
+    }
+
     // Customer profiles (PII isolated to owner & customer)
     match /customers/{customerUid} {
       allow get: if isValidId(customerUid) && isSignedIn() && (request.auth.uid == customerUid || isAdmin());
@@ -185,13 +237,24 @@ service cloud.firestore {
       allow get: if isValidId(orderId) && isSignedIn() && (existing().customerUid == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.customerUid == request.auth.uid || isAdmin());
       allow create: if isValidId(orderId)
-        && isVerifiedUser()
         && isValidOrder(incoming())
-        && incoming().customerUid == request.auth.uid
         && incoming().status == 'pending_approval'
         && incoming().sheetsSynced == false
+        && (!('subtotalAmount' in incoming()) || !('deliveryTaxAmount' in incoming()) || math.abs(incoming().totalAmount - (incoming().subtotalAmount + incoming().deliveryTaxAmount)) <= 0.02)
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isVerifiedUser()
+            && incoming().customerUid == request.auth.uid
+          ) ||
+          (
+            isMobileGuestId(incoming().customerUid)
+            && !('customerEmail' in incoming())
+            && incoming().stockReserved == false
+            && existsAfter(/databases/$(database)/documents/orderStatus/$(orderId))
+          )
+        );
       allow update: if isValidId(orderId)
         && isVerifiedUser()
         && isValidOrder(incoming())
@@ -201,7 +264,7 @@ service cloud.firestore {
         && (
           (
             isAdmin()
-            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'fulfillmentType', 'shopMessage', 'sheetsSynced', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'fulfillmentType', 'shopMessage', 'sheetsSynced', 'stockReserved', 'updatedAt'])
           ) ||
           (
             existing().customerUid == request.auth.uid
@@ -221,15 +284,68 @@ service cloud.firestore {
           get(/databases/$(database)/documents/orders/$(orderId)).data.customerUid == request.auth.uid || isAdmin()
         );
         allow create: if isValidId(orderId) && isValidId(itemId)
-          && isVerifiedUser()
           && isValidOrderItem(incoming())
           && incoming().orderId == orderId
           && existsAfter(/databases/$(database)/documents/orders/$(orderId))
-          && getAfter(/databases/$(database)/documents/orders/$(orderId)).data.customerUid == request.auth.uid
+          && (
+            (
+              isVerifiedUser()
+              && getAfter(/databases/$(database)/documents/orders/$(orderId)).data.customerUid == request.auth.uid
+            ) ||
+            (
+              isMobileGuestId(getAfter(/databases/$(database)/documents/orders/$(orderId)).data.customerUid)
+              && getAfter(/databases/$(database)/documents/orders/$(orderId)).data.stockReserved == false
+              && getAfter(/databases/$(database)/documents/orders/$(orderId)).data.status == 'pending_approval'
+              && getAfter(/databases/$(database)/documents/orders/$(orderId)).data.createdAt == request.time
+            )
+          )
           && exists(/databases/$(database)/documents/products/$(incoming().productId));
         allow update: if false;
         allow delete: if isValidId(orderId) && isValidId(itemId) && isAdmin();
       }
+    }
+
+    // Non-PII order status mirror (exact unguessable ID lookup for mobile-number customers; no public list)
+    match /orderStatus/{orderId} {
+      allow get: if isValidId(orderId);
+      allow list: if isAdmin();
+      allow create: if isValidId(orderId)
+        && isValidOrderStatusPublic(incoming())
+        && incoming().orderId == orderId
+        && incoming().status == 'pending_approval'
+        && (!('subtotalAmount' in incoming()) || !('deliveryTaxAmount' in incoming()) || math.abs(incoming().totalAmount - (incoming().subtotalAmount + incoming().deliveryTaxAmount)) <= 0.02)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/orders/$(orderId))
+        && (
+          isAdmin() ||
+          (
+            isVerifiedUser()
+            && getAfter(/databases/$(database)/documents/orders/$(orderId)).data.customerUid == request.auth.uid
+          ) ||
+          (
+            isMobileGuestId(getAfter(/databases/$(database)/documents/orders/$(orderId)).data.customerUid)
+            && getAfter(/databases/$(database)/documents/orders/$(orderId)).data.stockReserved == false
+            && getAfter(/databases/$(database)/documents/orders/$(orderId)).data.status == 'pending_approval'
+            && getAfter(/databases/$(database)/documents/orders/$(orderId)).data.createdAt == request.time
+          )
+        );
+      allow update: if isValidId(orderId)
+        && isValidOrderStatusPublic(incoming())
+        && incoming().orderId == existing().orderId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            isVerifiedUser()
+            && get(/databases/$(database)/documents/orders/$(orderId)).data.customerUid == request.auth.uid
+            && existing().status == 'pending_approval'
+            && incoming().status == 'cancelled'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(orderId) && isAdmin();
     }
 
     // Storefront public configuration

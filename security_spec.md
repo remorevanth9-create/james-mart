@@ -7,6 +7,8 @@
 4. **Order State Integrity**: Customers can only create orders in `status: 'pending_approval'` and can only transition from `pending_approval` to `cancelled`. Only `isAdmin()` can approve (`approved`), mark ready for pickup (`ready_pickup`), dispatch for delivery (`out_for_delivery`), or complete (`completed`).
 5. **Order Line Items Master Gate**: `/orders/{orderId}/items/{itemId}` inherits ownership strictly from the parent `/orders/{orderId}` via `get()`, and requires the referenced `productId` to exist.
 6. **Private Store Config Isolation**: `/storeConfig/sheets` contains Google Sheets spreadsheet IDs and is strictly restricted to `isAdmin()`.
+7. **Product Photo Integrity**: `/productImages/{productId}` only allows single-document `get` by valid ID (no bulk `list`) and strictly restricts `create`, `update`, and `delete` to `isAdmin()` with verified JPEG/WebP/PNG base64 data URLs under 220 KB.
+8. **Door Delivery Tax Integrity**: `storeConfig/public.deliveryTaxPercent` (0–50%) is editable only by `isAdmin()`. On order creation, `pickup` orders must have `deliveryTaxAmount == 0`, and `totalAmount` must match `subtotalAmount + deliveryTaxAmount` (within 0.02 rounding tolerance).
 
 ## 2. The "Dirty Dozen" Attack Payloads (All Must Yield `PERMISSION_DENIED`)
 1. **Unverified Email Order Create**: User with `email_verified: false` tries to create `/orders/ord1`.
@@ -19,5 +21,7 @@
 8. **Direct Stock Tampering Without Order**: Customer updates `/products/prod1` to `stock: 0` without creating a matching `/orders/{lastOrderId}` in the same transaction.
 9. **Customer Stock Inflation**: Customer tries to update `/products/prod1` with `stock: existing.stock + 100`.
 10. **ID Poisoning**: Attacker writes to `/products/invalid$id..with..slashes` or a 500-char document ID.
-11. **Non-Admin Creating/Deleting Product**: Customer tries to create or delete `/products/prod_fake`.
+11. **Non-Admin Creating/Deleting Product or Photo**: Customer tries to create, update, or delete `/products/prod_fake` or `/productImages/prod_1`.
 12. **Privilege Escalation via `/admins` or `/storeConfig/sheets`**: Customer tries to write `/admins/{myUid}` or read `/storeConfig/sheets`.
+13. **Oversized or Non-Image Data URL**: Attacker writes non-image HTML/SVG or >220 KB payload into `/productImages/prod_1`.
+14. **Customer Tampering with `customImageVersion`**: Customer tries to update `customImageVersion` on `/products/prod_1`.

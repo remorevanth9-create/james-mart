@@ -1,9 +1,10 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Minus, Plus, Package } from 'lucide-react';
 import { CATEGORY_IMAGES, type Product } from '../types';
 
 interface ProductCardProps {
   product: Product;
+  customImageSrc?: string;
   cartQuantity: number;
   onAdd: (product: Product) => void;
   onIncrement: (product: Product) => void;
@@ -17,6 +18,7 @@ function formatRupee(amount: number): string {
 
 export const ProductCard: React.FC<ProductCardProps> = ({
   product,
+  customImageSrc,
   cartQuantity,
   onAdd,
   onIncrement,
@@ -24,7 +26,12 @@ export const ProductCard: React.FC<ProductCardProps> = ({
   isShopOpen,
 }) => {
   const [imgFailed, setImgFailed] = useState(false);
-  const src = (!imgFailed && product.imageUrl) || CATEGORY_IMAGES[product.imageKey];
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [customImageSrc, product.imageUrl]);
+
+  const src = (!imgFailed && (customImageSrc || product.imageUrl)) || CATEGORY_IMAGES[product.imageKey];
   const isOutOfStock = product.stock <= 0;
   const isMaxReached = cartQuantity >= product.stock;
   const hasDiscount = typeof product.mrp === 'number' && product.mrp > product.price;

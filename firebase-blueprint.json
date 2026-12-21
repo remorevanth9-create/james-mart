@@ -48,6 +48,11 @@
           "type": "string",
           "maxLength": 500
         },
+        "customImageVersion": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 40
+        },
         "description": {
           "type": "string",
           "maxLength": 300
@@ -125,6 +130,15 @@
         "itemCount": {
           "type": "integer"
         },
+        "subtotalAmount": {
+          "type": "number"
+        },
+        "deliveryTaxPercent": {
+          "type": "number"
+        },
+        "deliveryTaxAmount": {
+          "type": "number"
+        },
         "totalAmount": {
           "type": "number"
         },
@@ -144,6 +158,9 @@
           "maxLength": 300
         },
         "sheetsSynced": {
+          "type": "boolean"
+        },
+        "stockReserved": {
           "type": "boolean"
         },
         "createdAt": {
@@ -241,6 +258,9 @@
           "type": "string",
           "maxLength": 160
         },
+        "deliveryTaxPercent": {
+          "type": "number"
+        },
         "isShopOpen": {
           "type": "boolean"
         },
@@ -336,12 +356,121 @@
         }
       },
       "required": ["uid", "name", "phone", "address", "updatedAt"]
+    },
+    "ProductImage": {
+      "title": "ProductImage",
+      "description": "Compressed product photograph captured from the admin phone camera or uploaded by the shop owner.",
+      "type": "object",
+      "properties": {
+        "productId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "dataUrl": {
+          "type": "string",
+          "minLength": 30,
+          "maxLength": 220000,
+          "pattern": "^data:image/(jpeg|webp|png);base64,[A-Za-z0-9+/=]+$"
+        },
+        "mimeType": {
+          "type": "string",
+          "enum": ["image/jpeg", "image/webp", "image/png"]
+        },
+        "sizeBytes": {
+          "type": "integer"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["productId", "dataUrl", "mimeType", "sizeBytes", "updatedAt"]
+    },
+    "OrderStatusPublic": {
+      "title": "OrderStatusPublic",
+      "description": "Non-PII mirror of an order's status and totals so mobile-number customers can track their own order by unguessable receipt ID without exposing personal details.",
+      "type": "object",
+      "properties": {
+        "orderId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "orderNumber": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 24
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "pending_approval",
+            "approved",
+            "ready_pickup",
+            "out_for_delivery",
+            "completed",
+            "cancelled"
+          ]
+        },
+        "fulfillmentType": {
+          "type": "string",
+          "enum": ["pickup", "delivery"]
+        },
+        "itemsSummary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "itemCount": {
+          "type": "integer"
+        },
+        "subtotalAmount": {
+          "type": "number"
+        },
+        "deliveryTaxPercent": {
+          "type": "number"
+        },
+        "deliveryTaxAmount": {
+          "type": "number"
+        },
+        "totalAmount": {
+          "type": "number"
+        },
+        "shopMessage": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "orderId",
+        "orderNumber",
+        "status",
+        "fulfillmentType",
+        "itemsSummary",
+        "itemCount",
+        "totalAmount",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
     "/products/{productId}": {
       "schema": { "$ref": "#/entities/Product" },
       "description": "Grocery inventory items visible to customers and managed by the shop owner."
+    },
+    "/productImages/{productId}": {
+      "schema": { "$ref": "#/entities/ProductImage" },
+      "description": "Compressed custom product photographs readable by customers and writable only by the shop admin."
     },
     "/orders/{orderId}": {
       "schema": { "$ref": "#/entities/Order" },
@@ -350,6 +479,10 @@
     "/orders/{orderId}/items/{itemId}": {
       "schema": { "$ref": "#/entities/OrderItem" },
       "description": "Line items belonging to a customer order."
+    },
+    "/orderStatus/{orderId}": {
+      "schema": { "$ref": "#/entities/OrderStatusPublic" },
+      "description": "Non-PII order status mirror readable by exact unguessable order ID (no listing) and writable on order creation or by the shop admin."
     },
     "/customers/{customerUid}": {
       "schema": { "$ref": "#/entities/CustomerProfile" },

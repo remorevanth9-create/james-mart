@@ -6,12 +6,14 @@ import {
   CATEGORY_IMAGES,
   CATEGORY_TO_IMAGE_KEY,
   HERO_IMAGE,
-  OWNER_EMAIL,
+  isAdminAccount,
   PRODUCT_CATEGORIES,
   type CartItem,
   type CustomerProfile,
   type FulfillmentType,
+  type MobileCustomerSession,
   type Order,
+  type OrderStatusPublic,
   type Product,
   type StorePublicConfig,
 } from './types';
@@ -22,18 +24,29 @@ import {
   subscribeActiveProducts,
   subscribeCustomerOrders,
   subscribeCustomerProfile,
+  subscribeOrderStatusesByIds,
   subscribePublicStoreConfig,
 } from './services/storeService';
+import {
+  addOrderIdToMobileSession,
+  clearMobileSession,
+  loadMobileSession,
+  saveMobileSession,
+} from './services/mobileSessionService';
 import { starterCatalogAsProducts } from './data/starterCatalog';
 import { productMatchesSearch } from './utils/smartSearch';
+import { useProductImages } from './hooks/useProductImages';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ProductCard } from './components/ProductCard';
 import { CartDrawer } from './components/CartDrawer';
 import { CustomerAuthModal } from './components/CustomerAuthModal';
 import { CustomerOrdersView } from './components/CustomerOrdersView';
 import { OwnerDashboard } from './components/OwnerDashboard';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { PrivacyPolicyView } from './components/PrivacyPolicyView';
 
-type AppView = 'store' | 'orders' | 'owner';
+type AppView = 'store' | 'orders' | 'owner' | 'privacy';
 
 const ORDER_STATUS_SHORT: Record<Order['status'], string> = {
   pending_approval: 'Waiting for shop approval',
@@ -47,22 +60,49 @@ const ORDER_STATUS_SHORT: Record<Order['status'], string> = {
 function getInitialView(): AppView {
   if (typeof window === 'undefined') return 'store';
   const params = new URLSearchParams(window.location.search);
-  if (window.location.hash === '#owner' || params.get('owner') === '1') {
+  const hash = window.location.hash.toLowerCase();
+  if (
+    hash === '#owner' ||
+    hash === '#admin' ||
+    params.get('owner') === '1' ||
+    params.get('admin') === '1'
+  ) {
     return 'owner';
   }
+  if (hash === '#privacy') {
+    return 'privacy';
+  }
+  if (hash === '#orders') {
+    return 'orders';
+  }
   return 'store';
+}
+
+function clearAdminRouteParams() {
+  if (typeof window === 'undefined') return;
+  const url = new URL(window.location.href);
+  url.searchParams.delete('owner');
+  url.searchParams.delete('admin');
+  if (url.hash.toLowerCase() === '#owner' || url.hash.toLowerCase() === '#admin') {
+    url.hash = '';
+  }
+  window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
 }
 
 function StoreApp() {
   const [view, setView] = useState<AppView>(getInitialView);
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [mobileSession, setMobileSession] = useState<MobileCustomerSession | null>(() =>
+    loadMobileSession()
+  );
 
   const [products, setProducts] = useState<Product[]>([]);
   const [productsLoaded, setProductsLoaded] = useState(false);
   const [isSeedingCatalog, setIsSeedingCatalog] = useState(false);
   const [storeConfig, setStoreConfig] = useState<StorePublicConfig | null>(null);
   const [customerOrders, setCustomerOrders] = useState<Order[]>([]);
+  const [mobileOrderStatuses, setMobileOrderStatuses] = useState<OrderStatusPublic[]>([]);
 
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
   const [searchQuery, setSearchQuery] = useState('');
@@ -71,21 +111,39 @@ function StoreApp() {
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const [customerProfile, setCustomerProfile] = useState<CustomerProfile | null>(null);
   const [orderPlacedBanner, setOrderPlacedBanner] = useState<string | null>(null);
+  const [accessDeniedNotice, setAccessDeniedNotice] = useState<string | null>(null);
+  const [adminLoginError, setAdminLoginError] = useState<string | null>(null);
 
-  const isOwner = Boolean(user && user.email === OWNER_EMAIL && user.emailVerified);
+  const isOwner = isAdminAccount(user);
+  const isCustomerLoggedIn = Boolean(user || mobileSession);
   const sampleProducts = useMemo(() => starterCatalogAsProducts(), []);
   const isShowingSamplePreview = productsLoaded && products.length === 0;
   const displayProducts = isShowingSamplePreview ? sampleProducts : products;
+  const { images: customProductImages } = useProductImages(displayProducts);
 
   useEffect(() => {
     const onHashChange = () => {
-      if (window.location.hash === '#owner') {
-        setView('owner');
+      const hash = window.location.hash.toLowerCase();
+      if (hash === '#owner' || hash === '#admin') {
+        if (user && !isAdminAccount(user)) {
+          clearAdminRouteParams();
+          setAccessDeniedNotice(
+            'Access denied. The Admin Dashboard is restricted to the authorized store administrator.'
+          );
+          setView('store');
+        } else {
+          setAdminLoginError(null);
+          setView('owner');
+        }
+      } else if (hash === '#privacy') {
+        setView('privacy');
+      } else if (hash === '#orders') {
+        setView('orders');
       }
     };
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
-  }, []);
+  }, [user]);
 
   useEffect(() => {
     const unsubAuth = onAuthStateChanged(auth, (currentUser) => {
@@ -110,6 +168,10 @@ function StoreApp() {
   // Prevent non-owner users from ever viewing the owner dashboard
   useEffect(() => {
     if (authReady && view === 'owner' && user && !isOwner) {
+      clearAdminRouteParams();
+      setAccessDeniedNotice(
+        'Access denied. The Admin Dashboard is restricted to the authorized store administrator.'
+      );
       setView('store');
     }
   }, [authReady, view, user, isOwner]);
@@ -136,6 +198,17 @@ function StoreApp() {
       unsubProfile();
     };
   }, [authReady, user]);
+
+  const mobileOrderIdsKey = mobileSession?.orderIds.join(',') ?? '';
+  useEffect(() => {
+    if (user || !mobileOrderIdsKey) {
+      setMobileOrderStatuses([]);
+      return;
+    }
+    const ids = mobileOrderIdsKey.split(',').filter(Boolean);
+    const unsubStatuses = subscribeOrderStatusesByIds(ids, setMobileOrderStatuses);
+    return () => unsubStatuses();
+  }, [user, mobileOrderIdsKey]);
 
   // Keep cart synced with live backend product stock and prices
   const syncedCart = useMemo(() => {
@@ -178,7 +251,8 @@ function StoreApp() {
     });
   }, [displayProducts, selectedCategory, searchQuery]);
 
-  const activeCustomerOrder = customerOrders.find(
+  const visibleOrders = user ? customerOrders : mobileOrderStatuses;
+  const activeCustomerOrder = visibleOrders.find(
     (o) =>
       o.status === 'pending_approval' ||
       o.status === 'approved' ||
@@ -229,9 +303,11 @@ function StoreApp() {
     deliveryAddress: string;
     notes: string;
   }) => {
-    if (!user) throw new Error('Please sign in first.');
+    if (!user && !mobileSession) {
+      throw new Error('Please login with your mobile number first.');
+    }
     if (products.length === 0) {
-      if (user.email === OWNER_EMAIL && user.emailVerified) {
+      if (isAdminAccount(user)) {
         await seedStarterCatalog();
       } else {
         throw new Error(
@@ -241,20 +317,34 @@ function StoreApp() {
     }
     const res = await placeCustomerOrder({
       user,
+      mobileCustomerUid: user ? undefined : mobileSession?.uid,
       cart: syncedCart,
       ...payload,
     });
-    if (payload.deliveryAddress || customerProfile?.address) {
-      try {
-        await saveCustomerProfile({
-          uid: user.uid,
-          name: payload.customerName,
-          phone: payload.customerPhone,
-          address: payload.deliveryAddress || customerProfile?.address || 'Shop Pickup Customer',
-          shopOrLandmark: customerProfile?.shopOrLandmark,
-        });
-      } catch {
-        // Non-blocking profile save
+    if (user) {
+      if (payload.deliveryAddress || customerProfile?.address) {
+        try {
+          await saveCustomerProfile({
+            uid: user.uid,
+            name: payload.customerName,
+            phone: payload.customerPhone,
+            address: payload.deliveryAddress || customerProfile?.address || 'Shop Pickup Customer',
+            shopOrLandmark: customerProfile?.shopOrLandmark,
+          });
+        } catch {
+          // Non-blocking profile save
+        }
+      }
+    } else if (mobileSession) {
+      saveMobileSession({
+        name: payload.customerName,
+        phone: payload.customerPhone,
+        address: payload.deliveryAddress || mobileSession.address || 'Shop Pickup Customer',
+        shopOrLandmark: mobileSession.shopOrLandmark,
+      });
+      const updated = addOrderIdToMobileSession(res.orderId);
+      if (updated) {
+        setMobileSession(updated);
       }
     }
     setCart([]);
@@ -265,13 +355,39 @@ function StoreApp() {
     setView('orders');
   };
 
+  const handleMobileLogin = (session: MobileCustomerSession) => {
+    setMobileSession(session);
+  };
+
   const handleSignIn = async () => {
+    setAccessDeniedNotice(null);
+    setAdminLoginError(null);
     await signInCustomerOrOwner();
   };
 
+  const handleAdminSignIn = async () => {
+    setAdminLoginError(null);
+    setAccessDeniedNotice(null);
+    const signedInUser = await signInCustomerOrOwner();
+    if (!isAdminAccount(signedInUser)) {
+      await signOutStore();
+      setAdminLoginError(
+        'Access denied. Only the authorized admin account can sign in to the Admin Dashboard.'
+      );
+      return;
+    }
+    setView('owner');
+  };
+
   const handleSignOut = async () => {
-    await signOutStore();
+    if (user) {
+      await signOutStore();
+    }
+    clearMobileSession();
+    setMobileSession(null);
+    setAdminLoginError(null);
     if (view === 'owner') {
+      clearAdminRouteParams();
       setView('store');
     }
   };
@@ -315,7 +431,7 @@ function StoreApp() {
                 view === 'orders' ? 'text-[#11181C] font-semibold' : ''
               }`}
             >
-              My Orders{customerOrders.length > 0 ? ` (${customerOrders.length})` : ''}
+              My Orders{visibleOrders.length > 0 ? ` (${visibleOrders.length})` : ''}
             </button>
             <button
               type="button"
@@ -335,12 +451,19 @@ function StoreApp() {
                 Admin
               </button>
             ) : null}
-            {user ? (
+            {isCustomerLoggedIn ? (
               <button
                 type="button"
                 onClick={() => void handleSignOut()}
                 className="inline-flex items-center gap-1.5 hover:text-[#B91C1C] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                title={`Signed in as ${customerProfile?.name || user.phoneNumber || user.email || 'Account'}`}
+                title={`Signed in as ${
+                  customerProfile?.name ||
+                  user?.phoneNumber ||
+                  user?.email ||
+                  mobileSession?.name ||
+                  mobileSession?.phone ||
+                  'Account'
+                }`}
               >
                 <LogOut className="w-3.5 h-3.5" />
                 <span>Logout</span>
@@ -357,8 +480,9 @@ function StoreApp() {
             )}
           </nav>
 
-          {/* Zone 3: 1 Primary Action */}
-          <div className="shrink-0">
+          {/* Zone 3: Install App (when eligible) + Primary Basket Action */}
+          <div className="shrink-0 flex items-center gap-2">
+            <PWAInstallButton />
             <button
               type="button"
               onClick={() => setIsCartOpen(true)}
@@ -377,12 +501,44 @@ function StoreApp() {
 
       {/* Main Content */}
       <main className="flex-1">
-        {view === 'owner' ? (
+        {accessDeniedNotice ? (
+          <div className="bg-[#FEF2F2] border-b border-[#FECACA]">
+            <div className="max-w-6xl mx-auto px-4 sm:px-6 py-3 flex items-center justify-between gap-3 text-xs sm:text-sm text-[#991B1B]">
+              <span className="font-semibold">{accessDeniedNotice}</span>
+              <button
+                type="button"
+                onClick={() => setAccessDeniedNotice(null)}
+                className="text-xs font-semibold underline cursor-pointer whitespace-nowrap"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        ) : null}
+
+        {view === 'privacy' ? (
+          <PrivacyPolicyView
+            storeConfig={storeConfig}
+            hasLocalData={isCustomerLoggedIn}
+            onClearLocalData={handleSignOut}
+            onBackToStore={() => {
+              if (window.location.hash.toLowerCase() === '#privacy') {
+                window.history.replaceState(null, '', window.location.pathname + window.location.search);
+              }
+              setView('store');
+            }}
+          />
+        ) : view === 'owner' ? (
           <OwnerDashboard
             user={user}
             storeConfig={storeConfig}
-            onSignIn={handleSignIn}
-            onBackToStore={() => setView('store')}
+            onSignIn={handleAdminSignIn}
+            authError={adminLoginError}
+            onBackToStore={() => {
+              clearAdminRouteParams();
+              setAdminLoginError(null);
+              setView('store');
+            }}
           />
         ) : view === 'orders' ? (
           <div>
@@ -402,7 +558,9 @@ function StoreApp() {
             ) : null}
             <CustomerOrdersView
               user={user}
+              mobileSession={mobileSession}
               orders={customerOrders}
+              mobileOrderStatuses={mobileOrderStatuses}
               storeConfig={storeConfig}
               onOpenAuth={() => setIsAuthModalOpen(true)}
               onBrowseShop={() => setView('store')}
@@ -549,17 +707,17 @@ function StoreApp() {
 
                 <button
                   type="button"
-                  onClick={() => (user ? setIsCartOpen(true) : setIsAuthModalOpen(true))}
+                  onClick={() => (isCustomerLoggedIn ? setIsCartOpen(true) : setIsAuthModalOpen(true))}
                   className="text-left p-3 rounded-xl bg-[#FAFBF7] hover:bg-[#F0F9F1] border border-[#E4E9DF] transition-colors cursor-pointer"
                 >
                   <p className="text-xs font-bold text-[#11181C] flex items-center gap-1.5">
-                    <span>{user ? '02. Book Basket' : '02. Login & Save Address'}</span>
-                    {user ? <CheckCircle2 className="w-3.5 h-3.5 text-[#0C831F]" /> : null}
+                    <span>{isCustomerLoggedIn ? '02. Book Basket' : '02. Enter Mobile & Address'}</span>
+                    {isCustomerLoggedIn ? <CheckCircle2 className="w-3.5 h-3.5 text-[#0C831F]" /> : null}
                   </p>
                   <p className="text-[11px] text-[#4B5563] mt-0.5">
-                    {user
-                      ? 'Open your basket and choose Shop Pickup or Delivery.'
-                      : 'Sign in once with Google and save your mobile & address.'}
+                    {isCustomerLoggedIn
+                      ? 'Open your basket and choose Shop Pickup or Door Delivery.'
+                      : 'Login with mobile number (no OTP) and save your address.'}
                   </p>
                 </button>
 
@@ -695,6 +853,7 @@ function StoreApp() {
                     <ProductCard
                       key={product.id}
                       product={product}
+                      customImageSrc={customProductImages[product.id]}
                       cartQuantity={cartQtyMap[product.id] ?? 0}
                       onAdd={handleAddToCart}
                       onIncrement={(p) => handleIncrement(p.id)}
@@ -782,13 +941,23 @@ function StoreApp() {
             >
               My Orders
             </button>
-            {user ? (
+            <button
+              type="button"
+              onClick={() => {
+                window.location.hash = '#privacy';
+                setView('privacy');
+              }}
+              className="hover:text-[#11181C] cursor-pointer"
+            >
+              Privacy Policy
+            </button>
+            {isCustomerLoggedIn ? (
               <button
                 type="button"
                 onClick={() => void handleSignOut()}
                 className="hover:text-[#11181C] cursor-pointer"
               >
-                Logout ({customerProfile?.name || user.phoneNumber || user.email})
+                Logout ({customerProfile?.name || user?.phoneNumber || user?.email || mobileSession?.phone})
               </button>
             ) : (
               <button
@@ -803,6 +972,8 @@ function StoreApp() {
         </div>
       </footer>
 
+      <OfflineIndicator />
+
       {/* Cart & Checkout Drawer */}
       <CartDrawer
         isOpen={isCartOpen}
@@ -812,16 +983,19 @@ function StoreApp() {
         onDecrement={handleDecrement}
         onClearCart={() => setCart([])}
         user={user}
+        mobileSession={mobileSession}
         customerProfile={customerProfile}
         onOpenAuth={() => setIsAuthModalOpen(true)}
         storeConfig={storeConfig}
         onPlaceOrder={handlePlaceOrder}
       />
 
-      {/* Customer Mobile OTP / Google Login Modal */}
+      {/* Customer Login Modal */}
       <CustomerAuthModal
         isOpen={isAuthModalOpen}
         onClose={() => setIsAuthModalOpen(false)}
+        existingMobileSession={mobileSession}
+        onMobileLogin={handleMobileLogin}
         onGoogleSignIn={handleSignIn}
       />
     </div>
